@@ -64,7 +64,7 @@ const ctx = {
   renderHome() {}, renderPreviews() {}, layoutMonitors() {},
   renderLibrary() {}, scheduleAllLibraryLayouts() {},
   deferredLiveRefresh: new Set(), LIB: { filter: 'all' }, libRenderKey: () => '', lastLibRenderKey: '',
-  renderEventLog() {}, renderMediaFolderRow() {}, syncHomeCountdownTimer() {},
+  renderEventLog() {}, renderMediaFolderRow() {}, renderTrashSummary() {}, syncHomeCountdownTimer() {},
 };
 vm.createContext(ctx);
 vm.runInContext(topLevel('const pageScroll = '), ctx);

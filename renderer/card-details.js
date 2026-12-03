@@ -14,11 +14,8 @@
 // answers the first question and nothing else: it is pure, touches no DOM and no
 // network, and is tested. The renderer draws the model it returns.
 //
-// A card that cannot state a fact gets no row for it. That is deliberate rather than
-// lazy: measured against the live APIs on 2026-09-03, Wallhaven and Danbooru report the
-// file size in bytes and Gelbooru has no size field of any kind. An empty
-// "File size: unknown" row would read as a failure of ours instead of a fact about that
-// site — and Gelbooru is the booru Znada asks first.
+// Unknown facts have no row. Wallhaven and Danbooru report file size in search;
+// Gelbooru videos may get size and duration from a previous playback in this window.
 
 (function initCardDetails(root, factory) {
   const api = factory();
@@ -160,7 +157,7 @@
   // --- an online sheet ------------------------------------------------------
   // Everything here is already in the card that the feed drew, so the sheet is complete
   // the instant it opens: no disk to read, no second request to the site.
-  function onlineRows(subject, providerName) {
+  function onlineRows(subject, providerName, videoMetadata) {
     const card = (subject.raw && typeof subject.raw === 'object') ? subject.raw : {};
     const rows = [];
     if (providerName) {
@@ -169,16 +166,22 @@
     // BUG-035. A card whose site says the file moves is an animation, in the words of the
     // card's chip. The site gives no frame count, so none is claimed.
     const format = str(card.format).toLowerCase();
-    rows.push(card.animated === true && MOVING_FORMATS.has(format)
-      ? { id: 'type', labelKey: 'details.type', kind: 'motion', format }
-      : { id: 'type', labelKey: 'details.type', kind: 'i18n', valueKey: 'details.typeImage' });
+    if (subject.video) {
+      rows.push({ id: 'type', labelKey: 'details.type', kind: 'i18n', valueKey: 'details.typeVideo' });
+      const duration = positive((videoMetadata || card).durationMs);
+      if (duration) rows.push({ id: 'duration', labelKey: 'details.duration', kind: 'duration', value: duration });
+    } else {
+      rows.push(card.animated === true && MOVING_FORMATS.has(format)
+        ? { id: 'type', labelKey: 'details.type', kind: 'motion', format }
+        : { id: 'type', labelKey: 'details.type', kind: 'i18n', valueKey: 'details.typeImage' });
+    }
     const resolution = resolutionText(card.width, card.height);
     if (resolution) {
       rows.push({ id: 'resolution', labelKey: 'details.resolution', kind: 'text', value: resolution });
     }
-    // Absent for a site that does not report it — see the note at the top of this file.
-    if (positive(card.fileSize)) {
-      rows.push({ id: 'size', labelKey: 'details.size', kind: 'bytes', value: Number(card.fileSize) });
+    const size = positive((subject.video && videoMetadata ? videoMetadata : card).fileSize);
+    if (size) {
+      rows.push({ id: 'size', labelKey: 'details.size', kind: 'bytes', value: size });
     }
     if (str(card.format)) {
       rows.push({ id: 'format', labelKey: 'details.format', kind: 'text', value: str(card.format).toUpperCase() });
@@ -213,10 +216,46 @@
     return rows;
   }
 
+  // CLOUD-001. Only the catalogue card is eligible for the explicit fetch. Cloud
+  // bookmarks keep using their existing saved details.
+  function cloudContentId(subject) {
+    const card = subject?.raw;
+    return subject?.kind === 'cloud' && card?.provider === 'znada' && !card.bookmarkKey ? str(card.id) : '';
+  }
+
+  function cloudFileRows(details) {
+    const rows = [];
+    const bytes = details.fileSize;
+    if (Number.isSafeInteger(bytes) && bytes > 0) {
+      rows.push({ id: 'size', labelKey: 'details.size', kind: 'bytes', value: bytes });
+    }
+    const format = str(details.format).trim();
+    if (format) rows.push({ id: 'format', labelKey: 'details.format', kind: 'text', value: format.toUpperCase() });
+    return rows;
+  }
+
+  function cloudRows(details, t) {
+    const rows = cloudFileRows(details);
+    const warningKeys = {
+      violence: 'details.warningViolence',
+      gore: 'details.warningGore',
+      flashing: 'details.warningFlashing',
+    };
+    const warnings = (Array.isArray(details.warnings) ? details.warnings : [])
+      .map((warning) => str(warning).trim()).filter(Boolean)
+      .map((warning) => Object.hasOwn(warningKeys, warning) ? t(warningKeys[warning]) : warning);
+    if (warnings.length) {
+      rows.push({ id: 'warnings', labelKey: 'details.warnings', kind: 'text', value: warnings.join(', '), wide: true });
+    }
+    const tags = tagList(details.tags);
+    if (tags.shown.length) {
+      rows.push({ id: 'tags', labelKey: 'details.tags', kind: 'tags', values: tags.shown, hidden: tags.hidden, wide: true });
+    }
+    return rows;
+  }
+
   // --- footer actions -------------------------------------------------------
-  // Only what this card can really do. A catalogue card has no page and only a signed
-  // link that expires, so it is left with no footer at all rather than with buttons
-  // that would hand the user a dead address.
+  // Link actions require a lasting address; the catalogue only has signed links.
   function actionsFor(subject, item) {
     if (subject.kind === 'local') {
       const actions = [
@@ -263,7 +302,7 @@
   /**
    * The whole sheet, decided.
    * @param {object} subject a CardActions subject
-   * @param {{ item?: object|null, providerNames?: Record<string,string> }} opts
+   * @param {{ item?: object|null, providerNames?: Record<string,string>, videoMetadata?: {fileSize: number, durationMs: number}|null }} opts
    */
   function buildDetailsModel(subject, opts) {
     if (!subject || typeof subject !== 'object' || typeof subject.kind !== 'string') return null;
@@ -280,7 +319,7 @@
       // local footer actions. Empty for every online card, which is the whole point.
       path: local ? str((item && item.path) || subject.path) : '',
       readsDisk: local,
-      rows: local ? localRows(subject, item) : onlineRows(subject, providerName),
+      rows: local ? localRows(subject, item) : onlineRows(subject, providerName, options.videoMetadata),
       actions: actionsFor(subject, item),
       preview: previewFor(subject, item),
     };
@@ -289,6 +328,9 @@
   return {
     RATING_KEYS,
     buildDetailsModel,
+    cloudContentId,
+    cloudFileRows,
+    cloudRows,
     fileNameFromUrl,
     isOpenableUrl,
     ratingKey,

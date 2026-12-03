@@ -223,5 +223,60 @@ function element(tag) {
       && entry.pooled.id === 'rec-found' && entry.pooled.path === 'C:\\Pictures\\saved.jpg');
   }
 
+  // --- a video card: the same question and the same ✓ --------------------------------------
+  {
+    const cardVideo = element('div');
+    cardVideo.className = 'lib-card';
+    const gridVideo = { querySelectorAll: () => [cardVideo] };
+    const askedVideo = [];
+    const itemVideo = {
+      page: 'https://danbooru.example/posts/9',
+      full: 'https://cdn.example/9.mp4',
+      format: 'mp4',
+      md5: MD5,
+    };
+    const videoContext = {
+      OnlineAdd,
+      ONLINE_ADDING: new Map(),
+      config: { library: {} },
+      t: (key) => key,
+      document: { createElement: element },
+      $: (sel) => (sel === '#whGrid' ? gridVideo : null),
+      toast: () => {},
+      toastRemoved: () => {},
+      refreshPoolDependentChrome: () => {},
+      addOnlineItem: async () => { throw new Error('a found video must not be downloaded'); },
+      internetVideoDownloads: null,
+      window: {
+        MediaKind: require('../renderer/media-kind'),
+        api: {
+          onlineHaveMany: async (cards) => {
+            askedVideo.push(cards);
+            return Object.fromEntries(cards.map((c) => [c.key, { path: 'C:\\Pictures\\clip.mp4', id: '' }]));
+          },
+          libraryRemoveMany: async () => ({ affected: 1, config: { library: {} } }),
+        },
+      },
+    };
+    vm.createContext(videoContext);
+    vm.runInContext([
+      functionSource('refreshOnlineAddedState'),
+      functionSource('removeOnlineFromLibrary'),
+      functionSource('attachOnlineAddButton'),
+    ].join('\n'), videoContext);
+    videoContext.ONLINE_HAVE = OnlineHave.create({
+      ask: (cards) => videoContext.window.api.onlineHaveMany(cards),
+      onChange: () => videoContext.refreshOnlineAddedState(),
+      timers: { setTimeout: (fn) => { const id = next++; timers.set(id, fn); return id; }, clearTimeout: (id) => timers.delete(id) },
+    });
+    const videoBtn = videoContext.attachOnlineAddButton(cardVideo, 'internet', itemVideo, async () => ({}));
+    await fire();
+    ok('a video card is asked about by the fingerprint the site sent, like a photo',
+      askedVideo.length === 1 && askedVideo[0][0].md5 === MD5 && askedVideo[0][0].key === itemVideo.page);
+    ok('main\'s "yes" turns a video card into ✓ too, acting on the file the user has',
+      videoBtn.children[0].textContent === '✓' && videoBtn.classList.contains('added')
+      && videoBtn.title === 'online.remove');
+  }
+
   console.log(`\nAll ${passed} online-have renderer tests passed.`);
 })().catch((err) => { console.error(err); process.exit(1); });

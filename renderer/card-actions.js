@@ -50,7 +50,9 @@
       type,
       path: filePath,
       // MEDIA-002. A video is a Library card, not a wallpaper: no assigning, no clipboard
-      // image, no tag lookup yet (MEDIA-007). Everything else behaves as for a photo.
+      // picture. MEDIA-007 lifted the third exclusion, so a video is looked up like a photo
+      // — by the same fingerprint of the same bytes. What stays closed for it is the
+      // VISUAL stage (a frame is not the clip, see visualItem in the metadata service).
       video: type === IMAGE && !!mediaKind && mediaKind.isVideoPath(filePath),
       id: str((pooled && pooled.id) || source.id),
       inLibrary: !!pooled,
@@ -232,12 +234,16 @@
       // and makes the record when the user commits — so this does the same. Tags need a
       // record to live on either way; what matters is that the record appears because
       // the user acted, not because he opened a menu.
+      // MEDIA-007. Videos qualify too: Gelbooru and Danbooru hold them, and the file's own
+      // md5 names its post exactly as well as it does for a picture. The service decides
+      // the two things that differ — a video over the fingerprint ceiling says so, and the
+      // visual stage refuses it — so the registry does not need a second opinion here.
       id: 'lookupMeta',
       labelKey: 'card.lookupMeta',
       group: 'primary',
       multi: true,
       needsFile: true,
-      applies: (s) => s.kind === 'local' && !s.removedView && s.type === IMAGE && !!s.path && !s.video,
+      applies: (s) => s.kind === 'local' && !s.removedView && s.type === IMAGE && !!s.path,
     },
     {
       id: 'details',

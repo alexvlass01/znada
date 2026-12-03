@@ -4,7 +4,8 @@
 //
 // Owner, 2026-11-08: a photo from Online that is the same as one the user already has IS
 // that photo — the card shows as already downloaded, and that is all. No switch, no
-// setting, no explanatory text.
+// setting, no explanatory text. MEDIA-005 extends that to video without a word here: both
+// booru send a video's md5, so a clip is judged by the same rule as a picture.
 //
 // How a card is recognised depends only on what the card carries, never on the site's
 // name, so a site that starts sending a fingerprint is recognised by it without a change

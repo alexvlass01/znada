@@ -13,6 +13,11 @@ const DEFAULT_SOURCE_FILES = [
   'renderer/index.html',
   'renderer/renderer.js',
   'renderer/viewer.js',
+  // Play, seek, volume and loop name their strings in the video panel. viewer.js
+  // only mounts it, so without this file a new video string reaches a translator
+  // with no screen — and a language whose only pending work is that string then
+  // fails the kit check that at least one item explains where it is used.
+  'renderer/viewer-video.js',
   'src/tray.js',
   // Подписи Главной про следующую смену выбираются здесь, а не в renderer: файл
   // отдаёт готовый ключ. Без него эти строки остались бы без контекста и без
@@ -34,6 +39,8 @@ const DEFAULT_SOURCE_FILES = [
   // The move-folder dialog names its own strings, including the counted bodies.
   // Without this file those forms reach a translator with no screen (I18N-003).
   'renderer/media-folder.js',
+  // LIB-034. The identical-files window names its strings in its own module.
+  'renderer/duplicates-window.js',
 ];
 
 // Dynamic templates cannot reveal their finite members by syntax alone. Keep the
@@ -720,7 +727,7 @@ function inferJsType(
 
 function functionArea(file, functionName, key) {
   if (file === 'src/tray.js') return 'system-tray';
-  if (file === 'renderer/viewer.js') return 'media-viewer';
+  if (file === 'renderer/viewer.js' || file === 'renderer/viewer-video.js') return 'media-viewer';
   const keyedArea = namespaceArea(key);
   if (keyedArea !== 'global') return keyedArea;
   const name = String(functionName || '').toLowerCase();

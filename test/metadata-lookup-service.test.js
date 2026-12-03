@@ -86,6 +86,24 @@ function setup(name, opts = {}) {
   globalThis.fetch = async () => { throw new Error('no network in this test'); };
   try {
     {
+      const { photo, svc } = setup('large-limit');
+      const realStat = fs.promises.stat;
+      fs.promises.stat = async (file, ...args) => {
+        const st = await realStat.call(fs.promises, file, ...args);
+        return file === photo ? { size: 256 * 1024 * 1024 + 1, mtimeMs: st.mtimeMs, isFile: () => true } : st;
+      };
+      try {
+        const ordinary = await svc.fingerprint(photo);
+        const duplicate = await svc.fingerprintDuplicate(photo);
+        const ordinaryAfter = await svc.fingerprint(photo);
+        ok('large files are allowed only for duplicate checks, even after caching',
+          ordinary.error === 'unsupported' && duplicate.value === HASH && ordinaryAfter.error === 'unsupported');
+      } finally {
+        fs.promises.stat = realStat;
+        svc.dispose();
+      }
+    }
+    {
       const { id, state, site, svc } = setup('happy');
       const reply = await svc.lookupItem(id);
       const item = library.getItem(state.config.library, id);
@@ -422,6 +440,86 @@ function setup(name, opts = {}) {
       && !service.postMatchesHash({ md5: '' }, '')
       && !service.postMatchesHash({}, HASH)
       && !service.postMatchesHash(null, HASH));
+
+    // MEDIA-007. A video is looked up like a photo until it runs into one of the two
+    // things that are true only of video.
+    {
+      const { dir, id, state, site, svc } = setup('video-found');
+      const clip = path.join(dir, 'clip.mp4');
+      fs.writeFileSync(clip, BYTES);
+      const videoId = library.addPath(state.config.library, 'image', clip, { addedAt: 1 });
+      const reply = await svc.lookupItem(videoId);
+      ok('a video is looked up by its own bytes exactly like a photo',
+        reply.status === 'found' && site.asked.length === 1
+        && library.getItem(state.config.library, videoId).tags.includes('sky'));
+      svc.dispose();
+      void id;
+    }
+
+    {
+      // The ceiling is a lasting fact about the file, so it must not be reported as
+      // "could not check right now" — and it must not take a turn in the queue either.
+      let reads = 0;
+      const { dir, state, site, svc } = setup('video-too-large', {
+        deps: {
+          createReadStream() {
+            reads += 1;
+            throw new Error('oversized video must not be read');
+          },
+        },
+      });
+      const big = path.join(dir, 'big.mp4');
+      fs.writeFileSync(big, Buffer.alloc(8));
+      const bigId = library.addPath(state.config.library, 'image', big, { addedAt: 1 });
+      // Pretend the file is over the ceiling: the check asks the file, so the file answers.
+      const realStat = fs.promises.stat;
+      fs.promises.stat = async (p, ...rest) => {
+        const s = await realStat(p, ...rest);
+        return p === big ? { ...s, size: 300 * 1024 * 1024, isFile: () => true } : s;
+      };
+      let reply;
+      try { reply = await svc.lookupItem(bigId); } finally { fs.promises.stat = realStat; }
+      ok('a video over the fingerprint ceiling says so instead of "could not check"',
+        reply.status === 'error' && reply.reason === 'tooLarge'
+        && site.asked.length === 0 && reads === 0
+        && Object.keys(svc.cache().files).length === 0);
+      svc.dispose();
+    }
+
+    {
+      // A photo over the same ceiling keeps the old answer: this change is about video,
+      // and widening the message would promise something no photo can reach anyway.
+      const { dir, state, site, svc } = setup('photo-too-large');
+      const big = path.join(dir, 'huge.png');
+      fs.writeFileSync(big, Buffer.alloc(8));
+      const bigId = library.addPath(state.config.library, 'image', big, { addedAt: 1 });
+      const realStat = fs.promises.stat;
+      fs.promises.stat = async (p, ...rest) => {
+        const s = await realStat(p, ...rest);
+        return p === big ? { ...s, size: 300 * 1024 * 1024, isFile: () => true } : s;
+      };
+      let reply;
+      try { reply = await svc.lookupItem(bigId); } finally { fs.promises.stat = realStat; }
+      ok('a photo over the ceiling is still the old answer, not the video wording',
+        reply.status === 'error' && reply.reason === 'unsupported' && site.asked.length === 0);
+      svc.dispose();
+    }
+
+    {
+      // The frame of a clip is not the clip: the picture-comparison stage must refuse a
+      // video HERE, not only in the window that happens to offer the button.
+      const { dir, id, state, svc } = setup('video-visual');
+      const clip = path.join(dir, 'clip.mp4');
+      fs.writeFileSync(clip, BYTES);
+      const videoId = library.addPath(state.config.library, 'image', clip, { addedAt: 1 });
+      const reply = await svc.visualItem(videoId, 'window');
+      const photo = await svc.visualItem(id, 'window');
+      ok('the picture comparison refuses a video and does not refuse a photo for that reason',
+        reply.status === 'absent' && reply.reason === 'notForVideo'
+        && !(photo.status === 'absent' && photo.reason === 'notForVideo'));
+      void state;
+      svc.dispose();
+    }
   } finally {
     globalThis.fetch = realFetch;
   }

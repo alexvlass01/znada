@@ -19,6 +19,16 @@ const sizeFilter = require('./size-filter');
 const quickFilters = require('./online-quick-filters');
 const usagePingMod = require('./usage-ping');
 
+// LIB-033. The Library's kinds of file, in the order renderer/library-kind.js keeps them.
+// A stored list keeps only these, in this order; one that keeps nothing means everything,
+// because the window never lets the last tick go.
+const LIBRARY_KINDS = ['photo', 'gif', 'video'];
+function normalizeLibraryKinds(value) {
+  const set = new Set(Array.isArray(value) ? value : []);
+  const out = LIBRARY_KINDS.filter((kind) => set.has(kind));
+  return out.length ? out : LIBRARY_KINDS.slice();
+}
+
 const DEFAULT_CONFIG = {
   lightWallpaper: '',     // legacy global fallback (unless a slot was explicitly emptied)
   darkWallpaper: '',
@@ -43,6 +53,10 @@ const DEFAULT_CONFIG = {
   firstRunDone: false,
   telemetry: false,       // задел: необязательная подробная статистика (не сделана); TELEM-001 её не читает
   librarySort: 'added',   // сортировка в «Библиотеке»: 'added' | 'name' | 'size' | 'shuffle'
+  // LIB-033. The kinds of file the Library's "Filters" start with: the person's own usual
+  // choice, written only when they press "Remember". A change they did not remember lasts
+  // until the window closes, so nothing stays hidden by a session they forgot about.
+  libraryKinds: LIBRARY_KINDS.slice(),
   // DATA-006. The folder the user picked for the files Znada copies for itself. Empty =
   // the profile's own `wallpapers` folder, which is where everyone starts. Znada creates
   // and uses its OWN subfolder inside this one, never the folder itself (src/media-root.js).
@@ -202,6 +216,7 @@ function normalize(cfg) {
   if (cfg.themeOverride !== 'light' && cfg.themeOverride !== 'dark') cfg.themeOverride = null;
   if (cfg._lastAutoTheme !== 'light' && cfg._lastAutoTheme !== 'dark') cfg._lastAutoTheme = null;
   if (!['added', 'name', 'size', 'shuffle'].includes(cfg.librarySort)) cfg.librarySort = 'added';
+  cfg.libraryKinds = normalizeLibraryKinds(cfg.libraryKinds);
 
   cfg.triggers = {
     onStartup: false, onWakeup: false,
@@ -478,4 +493,4 @@ function save(config, configPath, { skipLibrary = false, keepInline = false } = 
   return poolSafe;
 }
 
-module.exports = { DEFAULT_CONFIG, freshDefaults, normalize, load, save, isLoadableText };
+module.exports = { DEFAULT_CONFIG, freshDefaults, normalize, load, save, isLoadableText, LIBRARY_KINDS, normalizeLibraryKinds };

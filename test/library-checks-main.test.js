@@ -40,12 +40,12 @@ function put(file, text) {
 // A watched folder with a pair inside it, a look-alike of the same size, and the same
 // picture once more as a photo added on its own — the case the owner's library showed 74
 // times: a file in Znada's own folder plus the same file in a watched folder.
-async function setup(dir) {
+async function setup(dir, extension = 'jpg') {
   const root = path.join(dir, 'watched');
-  const a = put(path.join(root, 'a.jpg'), 'same picture bytes');
-  const b = put(path.join(root, 'sub', 'b.jpg'), 'same picture bytes');
-  const lookalike = put(path.join(root, 'c.jpg'), 'other picture byte');
-  const own = put(path.join(dir, 'wallpapers', 'own.jpg'), 'same picture bytes');
+  const a = put(path.join(root, `a.${extension}`), 'same picture bytes');
+  const b = put(path.join(root, 'sub', `b.${extension}`), 'same picture bytes');
+  const lookalike = put(path.join(root, `c.${extension}`), 'other picture byte');
+  const own = put(path.join(dir, 'wallpapers', `own.${extension}`), 'same picture bytes');
   const folderId = library.idFor(root);
   const ownId = library.idFor(own);
   H.writeJson(path.join(dir, 'config.json'), { autoSwitch: false, monitors: {} });
@@ -76,6 +76,35 @@ function stamp(files) {
 }
 
 (async () => {
+  await test('large equal-size candidates are streamed and found through the library', async (dir) => {
+    const { m, a, b, lookalike, own } = await setup(dir, 'mp4');
+    const candidates = new Set([a, b, lookalike, own]);
+    const realStat = fs.promises.stat;
+    const realStream = fs.createReadStream;
+    const reads = [];
+    fs.promises.stat = async (file, ...args) => {
+      const st = await realStat.call(fs.promises, file, ...args);
+      if (candidates.has(file)) return { size: 256 * 1024 * 1024 + 1, mtimeMs: st.mtimeMs, isFile: () => true };
+      return st;
+    };
+    fs.createReadStream = (file, ...args) => {
+      if (candidates.has(file)) reads.push(file);
+      return realStream.call(fs, file, ...args);
+    };
+    try {
+      await m.__test.libraryChecks().runNow();
+      const groups = (await m.invoke('library-duplicates')).groups;
+      assert.strictEqual(groups.length, 1);
+      assert.deepStrictEqual(groups[0].files.map((f) => pathKey(f.path)).sort(), [a, b, own].map(pathKey).sort());
+      assert.strictEqual(reads.length, 4, 'each candidate is streamed once');
+      await m.__test.libraryChecks().runNow();
+      assert.strictEqual(reads.length, 4, 'unchanged candidates use the fingerprint cache');
+    } finally {
+      fs.promises.stat = realStat;
+      fs.createReadStream = realStream;
+    }
+  });
+
   await test('the pass finds the copies across a watched folder and a photo added on its own', async (dir, requests) => {
     const { m, a, b, lookalike, own, ownId, sent } = await setup(dir);
     const before = stamp([a, b, lookalike, own]);

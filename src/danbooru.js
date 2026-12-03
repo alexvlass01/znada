@@ -177,6 +177,7 @@ function mapItem(post) {
   // rejects a useful fallback as contradictory input.
   const format = formatFromUrl(full) || media.normalizeFormat(post.file_ext);
   const video = media.ONLINE_VIDEO_FORMATS.includes(format);
+  const original = !video || full === post.file_url;
   const duration = Number(post.media_asset?.duration);
   const width = Number(post.image_width) || 0;
   const height = Number(post.image_height) || 0;
@@ -195,10 +196,10 @@ function mapItem(post) {
     width,
     height,
     // ONL-016. This site reports the size in bytes; Gelbooru does not report it at all.
-    fileSize: Number(post.file_size) || 0,
+    fileSize: original ? Number(post.file_size) || 0 : 0,
     fileType: `${video ? 'video' : 'image'}/${format === 'jpg' ? 'jpeg' : format}`,
     format,
-    ...(video && Number.isFinite(duration) && duration > 0 ? { durationMs: duration * 1000 } : {}),
+    ...(video && original && Number.isFinite(duration) && duration > 0 ? { durationMs: duration * 1000 } : {}),
     // BUG-035. The site's own word that this file moves, for the card's chip. Danbooru
     // keeps "animated" among its META tags, which the card's tag list leaves out.
     animated: motion.taggedAsMoving([post.tag_string, post.tag_string_meta].join(' '), format),
@@ -207,7 +208,7 @@ function mapItem(post) {
     source: post.source || '',
     artist,
     tags: compactTags(post),
-    md5: post.md5 || '',
+    md5: original ? post.md5 || '' : '',
   };
 }
 

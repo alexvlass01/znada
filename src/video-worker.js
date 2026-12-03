@@ -43,6 +43,10 @@ function createEngine(options) {
   const iid = Buffer.from('791396300946414a998e54fe567ee0c1', 'hex');
   let mpv, renderContext, device, context, query, stopped = false, sequence = 0, lastState = 0;
   let timer = null;
+  // keep-open pauses at the end even after loop-file is inf, and the property
+  // itself does not rewind. Retry the restart slowly so a reply that lands
+  // before the seek finishes cannot pin the clip on the last frame.
+  let loopRestartAt = 0;
   const frames = new Map();
   const properties = new Map();
   const completions = new Map();
@@ -82,10 +86,15 @@ function createEngine(options) {
         'demuxer-max-back-bytes': '4MiB',
       } : { 'demuxer-lavf-o': 'protocol_whitelist=file' }),
       hwdec: 'd3d11va', volume: '100', osc: 'no', 'input-default-bindings': 'no', 'input-cursor': 'no',
+      // Off until the viewer asks. `inf` repeats this file; keep-open still pauses
+      // at the end while looping stays no.
       'media-controls': 'no', 'stop-screensaver': 'no', 'keep-open': 'yes', 'loop-file': 'no' })) check(setOption(mpv, name, value), name);
     check(init(mpv), 'mpv_initialize');
-    for (const name of ['time-pos', 'duration', 'pause', 'eof-reached', 'volume', 'video-out-params/dw',
+    for (const name of ['time-pos', 'duration', 'pause', 'eof-reached', 'volume', 'loop-file', 'video-out-params/dw',
       'video-out-params/dh', 'hwdec-current', 'current-ao', 'audio-params/samplerate']) check(observe(mpv, 0, name, 1), 'Observe property');
+    // MEDIA-012: only a stream from the network has a download to show. A local file is
+    // already whole on disk, so its report carries no `buffered` and the bar stays full.
+    if (options.format) for (const name of ['demuxer-cache-time', 'demuxer-cache-idle']) check(observe(mpv, 0, name, 1), 'Observe property');
     const rc = [null];
     check(renderCreate(rc, mpv, [{ type: 1, data: Buffer.from('d3d11\0') }, { type: 21, data: ptr(device) }, { type: 0, data: null }]), 'Render context');
     renderContext = rc[0];
@@ -117,10 +126,16 @@ function createEngine(options) {
       let width = Number(get('video-out-params/dw')), height = Number(get('video-out-params/dh'));
       if (now - lastState >= 200) {
         lastState = now;
+        const loopValue = get('loop-file');
         post({ type: 'state', time: Number(get('time-pos')) || 0, duration: Number(get('duration')) || 0,
           paused: get('pause') === 'yes', ended: get('eof-reached') === 'yes', volume: Number(get('volume')),
-          width, height, hwdec: get('hwdec-current'), audioBackend: get('current-ao'), audioRate: Number(get('audio-params/samplerate')) || 0 });
+          loop: loopValue === 'inf' || loopValue === 'yes',
+          width, height, hwdec: get('hwdec-current'), audioBackend: get('current-ao'), audioRate: Number(get('audio-params/samplerate')) || 0,
+          // The last timestamp the demuxer has read ahead; idle means it stopped reading
+          // (the whole file, or as much as the cache may hold).
+          ...(options.format ? { buffered: Number(get('demuxer-cache-time')) || 0, bufferIdle: get('demuxer-cache-idle') === 'yes' } : {}) });
       }
+      keepLooping(now);
       if (frames.size >= 2 || !(Number(update(renderContext)) & 1) || !(width > 0 && height > 0)) return;
       // Keep rendering bounded, including inputs whose coded dimensions exceed the screen.
       const scale = Math.min(1, 4096 / Math.max(width, height));
@@ -148,6 +163,15 @@ function createEngine(options) {
     } catch { stopped = true; clearInterval(timer); post({ type: 'error', code: 'playback_failed' }); }
     finally { if (resource) release(resource); if (handle) closeHandle(handle); if (texture) release(texture); }
   }
+  function keepLooping(now) {
+    const loopValue = get('loop-file');
+    const looping = loopValue === 'inf' || loopValue === 'yes';
+    if (!looping || get('eof-reached') !== 'yes' || now - loopRestartAt < 300) return;
+    loopRestartAt = now;
+    // Seek first. The following unpause is its own command: a seek that is still
+    // landing leaves the clip paused, and the next tick is allowed to try again.
+    cmd(['seek', '0', 'absolute+exact'], () => cmd(['set', 'pause', 'no']));
+  }
   timer = setInterval(tick, 8);
   return {
     releaseFrame,
@@ -158,6 +182,13 @@ function createEngine(options) {
         else cmd(['cycle', 'pause']);
       } else if (message.action === 'seek') cmd(['seek', message.value, 'absolute+exact']);
       else if (message.action === 'volume') cmd(['set', 'volume', message.value]);
+      else if (message.action === 'loop') {
+        // The property does not rewind a clip that is already paused at the end.
+        const on = message.value === true;
+        cmd(['set', 'loop-file', on ? 'inf' : 'no'], on && get('eof-reached') === 'yes'
+          ? () => cmd(['seek', '0', 'absolute+exact'], () => cmd(['set', 'pause', 'no']))
+          : null);
+      }
       lastState = 0;
     },
     async stop() {

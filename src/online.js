@@ -3,6 +3,7 @@
 const registry = require('./provider-registry');
 const mediaFormats = require('./media-type');
 const onlineIdentity = require('./online-identity');
+const videoMetadata = require('./online-video-metadata');
 
 function canonicalUrl(value) {
   if (!value) return '';
@@ -95,7 +96,7 @@ function allowedPageUrl(item) {
 function interleave(lists) {
   const sources = (lists || []).map((items) => Array.isArray(items) ? items : []);
   const positions = sources.map(() => 0);
-  const seen = new Set();
+  const seen = new Map();
   const merged = [];
   let advanced = true;
   while (advanced) {
@@ -106,8 +107,22 @@ function interleave(lists) {
         const item = sources[i][positions[i]++];
         if (!item) continue;
         const keys = itemKeys(item);
-        if (keys.some((key) => seen.has(key))) continue;
-        keys.forEach((key) => seen.add(key));
+        if (keys.some((key) => seen.has(key))) {
+          // A provider can supply facts omitted by the winning card. Only share
+          // them for the same original bytes, never from the post ID alone.
+          const hashKey = keys.find(key => key.startsWith('md5:'));
+          const match = seen.get(hashKey);
+          const first = merged[match];
+          if (first && allowedVideo(first) && allowedVideo(item)) {
+            const before = videoMetadata.facts(first);
+            const after = videoMetadata.facts(first, item);
+            if (before.fileSize !== after.fileSize || before.durationMs !== after.durationMs) {
+              merged[match] = { ...first, ...after };
+            }
+          }
+          continue;
+        }
+        keys.forEach((key) => seen.set(key, merged.length));
         merged.push(item);
         break;
       }

@@ -288,6 +288,43 @@ async function testScanner() {
     const emptyRoot = await F.scanFolderTree('');
     ok('empty root never scans the process working directory', emptyRoot.status === 'unavailable'
       && emptyRoot.entries.length === 0);
+
+    // BUG-081: forced reconcile detects in-place file replacement (changed mtime or size),
+    // clears stale aspect, and leaves unchanged or legacy-backfilled entries quiet.
+    const repState = F.reconcileFolder(F.emptyState(), {
+      folderId: 'rep', rootPath: root, folderAddedAt: 1000, now: 5000, status: 'complete',
+      entries: [
+        { path: a, modifiedAt: 100, size: 500, aspect: 1.5 },
+        { path: b, modifiedAt: 200, size: 600, aspect: 0.8 },
+        { path: c, modifiedAt: 0, size: 0 },
+      ],
+    }).state;
+    const sameRep = F.reconcileFolder(repState, {
+      folderId: 'rep', rootPath: root, now: 6000, status: 'complete', detectReplacements: true,
+      entries: [
+        { path: a, modifiedAt: 100, size: 500 },
+        { path: b, modifiedAt: 200, size: 600 },
+        { path: c, modifiedAt: 300, size: 700 },
+      ],
+    });
+    ok('BUG-081: unchanged files and legacy 0->value backfill do not report replacement',
+      sameRep.contentChanged === false && sameRep.replaced.length === 0
+      && sameRep.state.folders.rep.files['nested/c.png'].modifiedAt === 300
+      && sameRep.state.folders.rep.files['nested/c.png'].size === 700);
+    const changedRep = F.reconcileFolder(sameRep.state, {
+      folderId: 'rep', rootPath: root, now: 7000, status: 'complete', detectReplacements: true,
+      entries: [
+        { path: a, modifiedAt: 101, size: 555 },
+        { path: b, modifiedAt: 200, size: 600 },
+        { path: c, modifiedAt: 300, size: 700 },
+      ],
+    });
+    ok('BUG-081: replaced file updates metadata, clears stale aspect, and surfaces in replaced',
+      changedRep.changed === true && changedRep.contentChanged === true
+      && changedRep.replaced.length === 1 && changedRep.replaced[0] === a
+      && changedRep.images.find((x) => x.path === a).modifiedAt === 101
+      && changedRep.images.find((x) => x.path === a).aspect === 0
+      && changedRep.images.find((x) => x.path === b).aspect === 0.8);
   } finally {
     fs.rmSync(tree, { recursive: true, force: true });
   }

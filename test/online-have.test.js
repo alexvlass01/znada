@@ -191,6 +191,79 @@ function matcher(opts = {}) {
     ok('a stale answer is thrown away', w.have.lookup('internet', { page: 'https://site/post/1' }) === null);
   }
   {
+    // The newer ask can finish first. The older reply must not replace it, whether
+    // that reply is a different file or a failure.
+    const pending = [];
+    const w = windowSide(() => new Promise((resolve) => { pending.push(resolve); }));
+    const page = 'https://site/post/1';
+    w.have.want('internet', { page, md5: MD5_A });
+    await w.fire();
+    w.have.refresh();
+    await w.fire();
+    pending[1]({ [page]: { path: 'C:/fresh.jpg', id: 'new' } });
+    await new Promise((r) => { setImmediate(r); });
+    ok('the newer answer is what the card shows', w.have.lookup('internet', { page }).path === 'C:/fresh.jpg'
+      && w.have.lookup('internet', { page }).id === 'new');
+    pending[0]({ [page]: { path: 'C:/stale.jpg', id: 'old' } });
+    await new Promise((r) => { setImmediate(r); });
+    ok('an older answer does not replace the newer one', w.have.lookup('internet', { page }).path === 'C:/fresh.jpg'
+      && w.have.lookup('internet', { page }).id === 'new' && w.changes() === 1);
+  }
+  {
+    let calls = 0;
+    const w = windowSide((cards) => {
+      calls += 1;
+      if (calls === 1) throw new Error('main did not answer');
+      return Object.fromEntries(cards.map((c) => [c.key, { path: 'C:/have.jpg', id: 'r' }]));
+    });
+    w.have.want('internet', { page: 'https://site/post/1', md5: MD5_A });
+    await w.fire();
+    ok('a rejected batch is not stored as "no" and is asked again',
+      w.have.lookup('internet', { page: 'https://site/post/1' }) === null && w.pending.size === 1 && w.changes() === 0);
+    await w.fire();
+    ok('the retry is what puts the checkmark on the card',
+      w.asked.length === 2 && w.have.lookup('internet', { page: 'https://site/post/1' }).path === 'C:/have.jpg' && w.changes() === 1);
+  }
+  {
+    const pageNo = 'https://site/post/no';
+    const pageYes = 'https://site/post/yes';
+    let calls = 0;
+    const w = windowSide(() => {
+      calls += 1;
+      if (calls === 1) return { [pageNo]: null };
+      return { [pageYes]: { path: 'C:/yes.jpg', id: '' } };
+    });
+    w.have.want('internet', { page: pageNo, md5: MD5_A });
+    w.have.want('internet', { page: pageYes, md5: MD5_B });
+    await w.fire();
+    ok('an explicit "no" is kept, and the key main left out is waiting to be asked again',
+      w.have.lookup('internet', { page: pageNo }) === null
+      && w.asked.length === 1 && w.asked[0].length === 2 && w.pending.size === 1);
+    await w.fire();
+    ok('only the missing key is asked again, and that answer can still be a checkmark',
+      w.asked.length === 2 && w.asked[1].length === 1 && w.asked[1][0] === pageYes
+      && w.have.lookup('internet', { page: pageYes }).path === 'C:/yes.jpg'
+      && w.pending.size === 0);
+  }
+  {
+    let calls = 0;
+    const page = 'https://site/post/1';
+    const w = windowSide(() => {
+      calls += 1;
+      if (calls === 1) return { [page]: { path: 'C:/shown.jpg', id: 'a' } };
+      if (calls === 2) throw new Error('again');
+      return { [page]: null };
+    });
+    w.have.want('internet', { page, md5: MD5_A });
+    await w.fire();
+    w.have.refresh();
+    await w.fire();
+    ok('a failed re-ask leaves the checkmark that is already on screen',
+      w.have.lookup('internet', { page }).path === 'C:/shown.jpg' && w.pending.size === 1);
+    await w.fire();
+    ok('an explicit "no" after that still replaces it', w.have.lookup('internet', { page }) === null && w.changes() === 2);
+  }
+  {
     const w = windowSide(() => ({}));
     for (let i = 0; i < OnlineHave.KEEP + 20; i++) w.have.want('internet', { page: 'https://site/p/' + i, md5: MD5_A });
     ok('an endless feed keeps only the latest cards', w.have.size() === OnlineHave.KEEP);
@@ -221,7 +294,12 @@ function matcher(opts = {}) {
     vm.createContext(ctx);
     vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'renderer', 'online-have.js'), 'utf8'), ctx);
     const asked = [];
-    const have = ctx.OnlineHave.create({ ask: async (cards) => { asked.push(cards); return {}; } });
+    const have = ctx.OnlineHave.create({
+      ask: async (cards) => {
+        asked.push(cards);
+        return Object.fromEntries(cards.map((c) => [c.key, null]));
+      },
+    });
     have.want('internet', { page: 'https://site/post/1', md5: MD5_A });
     have.refresh();
     await new Promise((r) => { setImmediate(r); });

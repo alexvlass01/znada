@@ -7,16 +7,18 @@ const flush = () => new Promise(resolve => { setImmediate(resolve); });
 // A DOM just big enough for the player, with a clock and timers the test drives itself:
 // "the panel hides after a pause" and "a late report must not move the handle back" are
 // statements about time, and real timers would make them slow and flaky.
-function harness({ saved } = {}) {
+function harness({ saved, savedLoop, quality = false, screen = { width: 1920, height: 1080 } } = {}) {
   const requests = [], first = [], errors = [], timers = new Map(), docEvents = {}, winEvents = {}, store = new Map();
   let clock = 1000, timerId = 0, onState, popup = null;
   if (saved) store.set('znada.viewer.videoSound', JSON.stringify(saved));
+  if (savedLoop != null) store.set('znada.viewer.videoLoop', savedLoop);
   class Node {
     constructor(tag) {
-      this.tag = tag; this.children = []; this.events = {}; this.attrs = {}; this.hidden = false; this.className = '';
+      this.tag = tag; this.children = []; this.events = {}; this.attrs = {}; this.dataset = {}; this.hidden = false; this.className = '';
       const classes = this.classes = new Set(), vars = this.vars = {};
       this.classList = { add: (...names) => names.forEach(name => classes.add(name)), remove: (...names) => names.forEach(name => classes.delete(name)),
-        contains: name => classes.has(name) };
+        contains: name => classes.has(name),
+        toggle: (name, on = !classes.has(name)) => { if (on) classes.add(name); else classes.delete(name); return on; } };
       this.style = { setProperty: (key, value) => { vars[key] = value; } };
     }
     append(...children) { for (const child of children) { child.parent = this; this.children.push(child); } }
@@ -24,7 +26,11 @@ function harness({ saved } = {}) {
     remove() { if (this.parent) this.parent.children = this.parent.children.filter(n => n !== this); }
     setAttribute(key, value) { this.attrs[key] = value; }
     addEventListener(key, callback) { this.events[key] = callback; }
-    getBoundingClientRect() { return { left: 100, width: 414 }; } // 400px of travel + the 14px handle
+    getBoundingClientRect() {
+      // The cog ends short of the panel's right edge, as the fullscreen button sits past it.
+      if (this.className.split(' ').includes('video-gear')) return { left: 442, width: 38, right: 480, top: 0 };
+      return { left: 100, width: 414, right: 514, top: 0 }; // 400px of travel + the 14px handle
+    }
     get offsetWidth() { return this.className === 'video-tip' ? 60 : 0; }
     getContext() { return { drawImage: frame => { if (frame.broken) throw new Error('lost'); this.drawn = frame; } }; }
     // Only what the player asks: "is this inside the panel / a text field".
@@ -43,10 +49,18 @@ function harness({ saved } = {}) {
   const document = { createElement: tag => new Node(tag), activeElement: null, documentElement: html,
     querySelector: key => key === '#viewerRoot' ? root : key === '#viewerStage' ? stage : key === '.lib-popup' ? popup : null,
     addEventListener: (key, callback) => { docEvents[key] = callback; } };
-  const window = { addEventListener: (key, callback) => { winEvents[key] = callback; },
+  const intervals = new Set(), rafs = new Map();
+  let rafId = 0;
+  const window = { addEventListener: (key, callback) => { winEvents[key] = callback; }, screen, devicePixelRatio: 1,
+    setInterval: fn => { intervals.add(fn); return fn; }, clearInterval: fn => { intervals.delete(fn); },
+    requestAnimationFrame: fn => { const id = ++rafId; rafs.set(id, fn); return id; },
+    cancelAnimationFrame: id => { rafs.delete(id); },
     localStorage: { getItem: key => store.has(key) ? store.get(key) : null, setItem: (key, value) => { store.set(key, value); } } };
   const api = { videoCommand: request => { requests.push(request); return Promise.resolve({ ok: true }); }, onVideoState: cb => { onState = cb; } };
-  const player = create({ window, document, api, t: key => key, onFirstFrame: (width, height) => first.push([width, height]), onError: () => errors.push(1),
+  // MEDIA-010: the real quality view and model, as viewer.js wires them.
+  const view = quality ? require('../renderer/viewer-video-quality')({ window, document, t: key => key,
+    entry: () => ({ raw: {} }), model: require('../renderer/video-quality') }) : null;
+  const player = create({ window, document, api, t: key => key, quality: view, onFirstFrame: (width, height) => first.push([width, height]), onError: () => errors.push(1),
     now: () => clock, setTimer: (fn, ms) => { timers.set(++timerId, { fn, at: clock + ms }); return timerId; }, clearTimer: id => { timers.delete(id); } });
   function frame(generation, broken = false) {
     const f = { closes: 0, broken, close() { this.closes++; } };
@@ -62,11 +76,18 @@ function harness({ saved } = {}) {
     }
     clock = end;
   }
+  // Step one animation frame (defaults to 16 ms) if scheduled.
+  function stepFrame(ms = 16) {
+    advance(ms);
+    const pending = [...rafs.entries()];
+    rafs.clear();
+    for (const [, fn] of pending) fn(clock);
+  }
   const parts = () => ({ controls: root.find('media-video-controls'), play: root.find('video-play'), seek: root.find('video-seek'), tip: root.find('video-tip'),
-    time: root.find('video-time'), mute: root.find('video-mute'), volume: root.find('video-volume'), sound: root.find('video-sound'),
+    time: root.find('video-time'), gear: root.find('video-gear'), mute: root.find('video-mute'), volume: root.find('video-volume'), sound: root.find('video-sound'),
     flash: root.find('video-flash'), guard: root.find('video-guard'), canvas: stage.children[0] });
   const key = (code, extra = {}) => { const event = { code, target: root, prevented: false, preventDefault() { this.prevented = true; }, ...extra }; return [player.key(event), event]; };
-  return { player, document, root, stage, requests, first, errors, frame, advance, parts, key, store, docEvents,
+  return { intervals, rafs, stepFrame, player, document, root, stage, requests, first, errors, frame, advance, parts, key, store, docEvents,
     state: s => onState(s), last: () => requests.at(-1), sent: action => requests.filter(r => r.action === action),
     idle: () => root.classList.contains('video-idle'), setPopup: node => { popup = node; } };
 }
@@ -83,11 +104,14 @@ const playing = (h, extra = {}) => h.state({ type: 'state', generation: 1, time:
     const p = h.parts();
     assert.ok(h.root.classList.contains('has-video')); assert.ok(p.guard && p.flash, 'guard strip and centre feedback exist');
     // Until the decoder reports, nothing in the panel can be pressed; its first report unlocks it.
-    assert.deepEqual([p.play.disabled, p.mute.disabled, p.volume.disabled, p.seek.disabled], [true, true, true, true]);
+    assert.deepEqual([p.play.disabled, p.mute.disabled, p.volume.disabled, p.seek.disabled, p.gear.disabled], [true, true, true, true, true]);
+    assert.equal(h.player.looping(), false, 'looping starts off');
+    assert.deepEqual(h.root.find('video-row').children.map(node => node.className.split(' ').pop()),
+      ['video-play', 'video-sound', 'video-time', 'video-gear'], 'looping is behind the settings cog, not a button of its own');
     h.state({ type: 'state', generation: 1, time: 3725, duration: 3725 * 2, paused: true, volume: 100 });
     assert.equal(p.time.textContent, '1:02:05 / 2:04:10', 'an hour and more is h:mm:ss');
     h.state({ type: 'state', generation: 1, time: 3.4, duration: 60, paused: true, volume: 100 });
-    assert.deepEqual([p.play.disabled, p.mute.disabled, p.volume.disabled, p.seek.disabled], [false, false, false, false]);
+    assert.deepEqual([p.play.disabled, p.mute.disabled, p.volume.disabled, p.seek.disabled, p.gear.disabled], [false, false, false, false, false]);
     assert.equal(p.play.attrs['data-state'], 'paused'); assert.equal(p.play.title, 'video.play'); assert.equal(p.time.textContent, '0:03 / 1:00');
     assert.equal(p.seek.vars['--p'], (3.4 / 60).toFixed(4), 'the fill follows the position');
     p.play.events.click(); await flush(); assert.equal(h.last().action, 'pause');
@@ -262,5 +286,222 @@ const playing = (h, extra = {}) => h.state({ type: 'state', generation: 1, time:
     const h = harness({ saved: { level: 'loud' } }); h.player.show(0, 1); await flush();
     assert.equal(h.requests.length, 1, 'unreadable storage means the default: with sound, full level');
   }
-  console.log('PASS viewer-video: controls, clock/end, frames, stale/error/close, zoom, seek, keys, idle panel, sound memory');
+
+  // --- looping is off until the person asks, then it follows them across clips ----------------
+  {
+    const h = harness(); h.player.show(0, 1); await flush(); h.frame(1); playing(h);
+    const p = h.parts();
+    assert.equal(h.sent('loop').length, 0, 'the decoder already starts without looping');
+    const before = h.requests.length;
+    h.state({ type: 'state', generation: 1, time: 59.9, duration: 60, ended: true, volume: 100, loop: false });
+    assert.equal(h.requests.length, before, 'an ending clip does not restart while looping is off');
+    assert.equal(p.play.attrs['data-state'], 'ended');
+    h.player.toggleLoop(); await flush();
+    assert.deepEqual(h.last(), { action: 'loop', generation: 1, value: true });
+    assert.equal(h.player.looping(), true); assert.equal(h.store.get('znada.viewer.videoLoop'), '1');
+    playing(h, { loop: false }); assert.equal(h.sent('loop').length, 1, 'no second request inside the retry window');
+    h.advance(500); playing(h, { loop: false }); await flush();
+    assert.equal(h.sent('loop').length, 2, 'a request the decoder was not ready to hear is repeated');
+    playing(h, { loop: true, time: 1, paused: false, ended: false });
+    h.advance(500); playing(h, { loop: true });
+    assert.equal(h.sent('loop').length, 2, 'and not repeated once it landed');
+    assert.equal(h.player.looping(), true, 'a later report does not turn looping off');
+    h.player.toggleLoop(); await flush();
+    assert.deepEqual(h.last(), { action: 'loop', generation: 1, value: false });
+    assert.equal(h.store.get('znada.viewer.videoLoop'), '0'); assert.equal(h.player.looping(), false);
+  }
+  {
+    const h = harness({ savedLoop: '1' }); h.player.show(0, 1); await flush();
+    assert.deepEqual(h.last(), { action: 'loop', generation: 1, value: true }, 'asked right after open');
+    assert.equal(h.player.looping(), true);
+    h.player.stop(1); h.player.show(3, 2); await flush();
+    assert.deepEqual(h.last(), { action: 'loop', generation: 2, value: true }, 'the next clip in the same viewer keeps looping');
+    h.state({ type: 'state', generation: 2, time: 60, duration: 60, ended: true, paused: true, volume: 100, loop: true });
+    assert.equal(h.sent('open').length, 2, 'looping never advances to another file');
+    assert.equal(h.sent('seek').length, 0, 'the decoder repeats the file; the window does not seek');
+  }
+  {
+    const h = harness({ savedLoop: 'yes' }); h.player.show(0, 1); await flush();
+    assert.equal(h.sent('loop').length, 0, 'only an explicit on is remembered');
+    assert.equal(h.player.looping(), false);
+  }
+  {
+    // The cog opens a menu with one switch; flipping it keeps the menu open; Escape closes
+    // the menu and not the viewer; stopping the clip takes the menu away too.
+    const h = harness(); h.player.show(0, 1); await flush(); h.frame(1); playing(h);
+    const p = h.parts();
+    p.gear.events.click();
+    const menu = h.root.find('video-settings'), item = h.root.find('video-setting');
+    assert.ok(menu && item, 'the cog opens its menu'); assert.equal(p.gear.attrs['aria-expanded'], 'true');
+    assert.equal(item.attrs['aria-checked'], 'false');
+    item.events.click(); await flush();
+    assert.deepEqual(h.last(), { action: 'loop', generation: 1, value: true });
+    assert.equal(item.attrs['aria-checked'], 'true'); assert.ok(h.root.find('video-settings'), 'still open after the switch');
+    h.setPopup(menu);
+    const [handled, event] = h.key('Escape', { key: 'Escape' });
+    assert.ok(handled && event.prevented, 'Escape is taken by the menu'); assert.equal(h.root.find('video-settings'), null);
+    assert.equal(p.gear.attrs['aria-expanded'], 'false');
+    h.setPopup(null); p.gear.events.click(); assert.ok(h.root.find('video-settings'));
+    p.gear.events.click(); assert.equal(h.root.find('video-settings'), null, 'a second press on the cog closes it');
+    p.gear.events.click(); h.player.stop(1); assert.equal(h.root.find('video-settings'), null, 'closing the clip closes the menu');
+  }
+  {
+    // Flipped from the menu with no clip open: remembered, nothing sent to a decoder.
+    const h = harness(); h.player.toggleLoop(); await flush();
+    assert.equal(h.requests.length, 0, 'no decoder, no request');
+    assert.equal(h.store.get('znada.viewer.videoLoop'), '1');
+    h.player.show(0, 1); await flush();
+    assert.deepEqual(h.last(), { action: 'loop', generation: 1, value: true }, 'the next clip opens looping');
+  }
+
+  // --- MEDIA-011: a short clip repeats on its own; the saved switch is left alone ------------
+  {
+    const h = harness(); h.player.show(0, 1); await flush(); h.frame(1);
+    assert.equal(h.sent('loop').length, 0, 'length unknown at open: the saved choice (off) holds');
+    const short = (extra = {}) => h.state({ type: 'state', generation: 1, time: 1, duration: 6, paused: false, volume: 100, loop: false, ...extra });
+    short();
+    assert.deepEqual(h.last(), { action: 'loop', generation: 1, value: true }, 'a reported short length asks the decoder to repeat');
+    assert.equal(h.player.looping(), true, 'the switch shows what the clip does');
+    assert.equal(h.store.has('znada.viewer.videoLoop'), false, 'auto-repeat does not write the saved switch');
+    short(); assert.equal(h.sent('loop').length, 1, 'no second request inside the retry window');
+    short({ loop: true }); h.advance(500); short({ loop: true });
+    assert.equal(h.sent('loop').length, 1, 'nothing more once the decoder repeats');
+
+    const p = h.parts(); p.gear.events.click();
+    const item = h.root.find('video-setting');
+    assert.equal(item.attrs['aria-checked'], 'true');
+    assert.equal(item.find('video-setting-label'), null, 'no two-line label stack');
+    assert.equal(item.find('video-setting-hint'), null, 'no extra inline hint text');
+    assert.equal(item.title, 'video.repeatShort', 'short-clip rule lives in the tooltip');
+    item.events.click(); await flush();
+    assert.deepEqual(h.last(), { action: 'loop', generation: 1, value: false }, 'the person can stop this clip repeating');
+    assert.equal(item.attrs['aria-checked'], 'false');
+    assert.equal(item.title, 'video.repeatThisClip');
+    assert.equal(h.store.has('znada.viewer.videoLoop'), false, 'and that choice is for this clip only');
+    short({ loop: false }); assert.equal(h.sent('loop').length, 2, 'a later report does not turn it back on');
+    assert.equal(h.player.looping(), false);
+
+    // The next clip starts fresh: long follows the saved (off) switch, the tooltip goes away.
+    h.player.stop(1); h.player.show(1, 2); await flush(); h.frame(2);
+    h.state({ type: 'state', generation: 2, time: 1, duration: 90, paused: false, volume: 100, loop: false });
+    assert.equal(h.sent('loop').length, 2, 'a long clip after it does not loop');
+    h.parts().gear.events.click();
+    assert.equal(h.root.find('video-setting').title || '', '', 'no short-clip tooltip on a long clip');
+    h.root.find('video-setting').events.click(); await flush();
+    assert.equal(h.store.get('znada.viewer.videoLoop'), '1', 'on a long clip the switch is the saved one again');
+    // ...and the clip after that, short, opens repeating with a fresh per-clip state.
+    h.player.stop(2); h.player.show(2, 3); await flush();
+    assert.deepEqual(h.last(), { action: 'loop', generation: 3, value: true });
+    h.state({ type: 'state', generation: 3, time: 1, duration: 4, paused: false, volume: 100, loop: true });
+    h.player.toggleLoop(); await flush();
+    assert.deepEqual(h.last(), { action: 'loop', generation: 3, value: false });
+    assert.equal(h.store.get('znada.viewer.videoLoop'), '1', 'turning a short clip off keeps the saved on');
+  }
+  {
+    // A clip so short that it reports its length only when already at the end still repeats:
+    // the decoder rewinds a clip paused at its end when looping comes on.
+    const h = harness(); h.player.show(0, 1); await flush(); h.frame(1);
+    h.state({ type: 'state', generation: 1, time: 2, duration: 2, ended: true, paused: true, volume: 100, loop: false });
+    assert.deepEqual(h.last(), { action: 'loop', generation: 1, value: true });
+    assert.equal(h.sent('seek').length, 0, 'the window does not seek; the decoder rewinds');
+  }
+  // --- MEDIA-010: the quality on the cog and as the menu's last row ------------------------------
+  {
+    const h = harness({ quality: true, screen: { width: 1920, height: 1080 } }); h.player.show(1, 1); await flush();
+    const p = h.parts();
+    assert.equal(p.gear.find('vq-badge'), null, 'nothing is said before the size is known');
+    p.gear.events.click(); assert.equal(h.root.find('vq-row'), null, 'and the menu has no quality row yet'); p.gear.events.click();
+    playing(h, { width: 1280, height: 720 });
+    const badge = p.gear.find('vq-badge');
+    assert.ok(badge, 'the dot sits on the cog'); assert.equal(badge.dataset.fit, 'soft', '720p on a 1080p screen is softer');
+    p.gear.events.click();
+    const menu = h.root.find('video-settings'), row = h.root.find('vq-row');
+    assert.ok(row, 'the menu ends in the quality row');
+    assert.equal(menu.children.at(-1), row, 'the row is the last one, under a separator');
+    assert.equal(menu.children.at(-2).className, 'lib-popup-sep');
+    assert.equal(row.find('vq-value').textContent, '720p');
+    assert.equal(row.find('vq-dot').dataset.fit, 'soft');
+    assert.equal(row.attrs['aria-disabled'], 'true', 'a fact, not a button');
+    assert.equal(menu.style.left, '514px', "the right edge on the panel's, not the cog's");
+    p.gear.events.click();
+    playing(h, { width: 1920, height: 1080 });
+    assert.equal(p.gear.find('vq-badge').dataset.fit, 'sharp', "the decoder's size updates the dot");
+    assert.equal(p.gear.children.filter(n => n.className === 'vq-badge').length, 1, 'one dot, never a second');
+    assert.equal(h.intervals.size, 1, 'the screen is re-read while the clip is open');
+    h.player.stop(1);
+    assert.equal(h.intervals.size, 0, 'and no longer once it is closed');
+  }
+
+  // --- MEDIA-013: smooth playhead between 200 ms reports -------------------------------------
+  {
+    const h = harness(); h.player.show(0, 1); await flush(); h.frame(1);
+    const p = h.parts();
+    h.state({ type: 'state', generation: 1, time: 0, duration: 3, paused: false, volume: 100, loop: true });
+    assert.equal(h.rafs.size, 1, 'rAF starts while playing');
+    const seen = [Number(p.seek.value)];
+    for (let i = 0; i < 12; i++) {
+      h.stepFrame(16);
+      seen.push(Number(p.seek.value));
+    }
+    for (let i = 1; i < seen.length; i++) {
+      assert.ok(seen[i] > seen[i - 1], `playhead advances on frame ${i}`);
+    }
+    assert.ok(Math.abs(seen.at(-1) - 0.192) < 0.005);
+    assert.equal(p.seek.vars['--p'], (seen.at(-1) / 3).toFixed(4));
+    // A slightly late 200 ms report or a pause never jerks the playhead backward.
+    const beforePause = Number(p.seek.value);
+    h.state({ type: 'state', generation: 1, time: 0.17, duration: 3, paused: true, volume: 100, loop: true });
+    assert.equal(Number(p.seek.value), beforePause, 'pause does not pull the handle backward');
+    assert.equal(h.rafs.size, 0, 'rAF stops while paused');
+    // Unpause, reach end, loop restart, and stop cleanly cancel rAF.
+    h.state({ type: 'state', generation: 1, time: 0.17, duration: 3, paused: false, volume: 100, loop: true });
+    assert.equal(h.rafs.size, 1);
+    h.state({ type: 'state', generation: 1, time: 2.97, duration: 3, ended: true, volume: 100, loop: true });
+    assert.equal(p.seek.value, '3');
+    assert.equal(h.rafs.size, 0, 'rAF stops at the end');
+    h.state({ type: 'state', generation: 1, time: 0.04, duration: 3, paused: false, ended: false, volume: 100, loop: true });
+    assert.equal(p.seek.value, '0.04', 'loop restart resumes cleanly from the new start');
+    assert.equal(h.rafs.size, 1);
+    h.player.stop(1);
+    assert.equal(h.rafs.size, 0, 'stop cancels pending rAF');
+  }
+
+  // --- MEDIA-012: the downloaded part of an online video grows; a Library file is full ------
+  {
+    const h = harness(); h.player.show(0, 1); await flush(); h.frame(1);
+    const layer = h.root.find('video-buffer');
+    const feather = () => parseFloat(layer.vars['--feather']);
+    const report = extra => h.state({ type: 'state', generation: 1, time: 0, duration: 20, paused: true, volume: 100, ...extra });
+    report({ buffered: 0, bufferIdle: false });
+    report({ buffered: 10, bufferIdle: false });
+    assert.equal(feather(), 64, 'the soft edge shows while downloading');
+    report({ buffered: 10, bufferIdle: true });
+    assert.equal(feather(), 64, 'an idle gap between reads does not switch the soft edge off');
+    assert.equal(h.rafs.size, 1, 'a paused video still animates the growing part');
+    const seen = [Number(layer.vars['--b'])];
+    for (let i = 0; i < 20; i++) { h.stepFrame(16); seen.push(Number(layer.vars['--b'])); }
+    for (let i = 1; i < seen.length; i++) assert.ok(seen[i] >= seen[i - 1], `grows on frame ${i}`);
+    assert.ok(seen.at(-1) > seen[0] && seen.at(-1) < 0.5, 'glides toward the report instead of jumping to it');
+    for (let i = 0; i < 600 && h.rafs.size; i++) h.stepFrame(16);
+    assert.equal(layer.vars['--b'], '0.5000', 'settles exactly on what is downloaded');
+    assert.equal(h.rafs.size, 0, 'nothing animates once settled');
+    report({ buffered: 20, bufferIdle: true });
+    h.stepFrame(16);
+    assert.equal(feather(), 64, 'a whole file that arrived at once still shows the edge while the bar travels');
+    const widths = [];
+    for (let i = 0; i < 600 && h.rafs.size; i++) { h.stepFrame(16); widths.push(feather()); }
+    for (let i = 1; i < widths.length; i++) assert.ok(widths[i] <= widths[i - 1], 'the edge only narrows on the way to the end');
+    assert.equal(layer.vars['--b'], '1.0000');
+    assert.equal(feather(), 0, 'and is gone at the end, so it never looks unfinished');
+    h.player.stop(1);
+  }
+  {
+    const h = harness(); h.player.show(0, 1); await flush(); h.frame(1);
+    h.state({ type: 'state', generation: 1, time: 0, duration: 20, paused: true, volume: 100 });
+    assert.equal(h.root.find('video-buffer').vars['--b'], '1.0000', 'a file on disk is full at once');
+    assert.equal(parseFloat(h.root.find('video-buffer').vars['--feather']), 0, 'without a soft edge');
+    assert.equal(h.rafs.size, 0, 'and does not animate');
+    h.player.stop(1);
+  }
+  console.log('PASS viewer-video: controls, clock/end, frames, stale/error/close, zoom, seek, keys, idle panel, sound memory, loop, short-clip loop, smooth playhead, downloaded part');
 })().catch(error => { console.error(error); process.exitCode = 1; });

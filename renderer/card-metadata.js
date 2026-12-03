@@ -44,6 +44,9 @@
         unavailable: 'card.lookupUnavailable', thumbnail: 'card.lookupPreviewFailed',
         changed: 'card.lookupChanged', denied: 'card.lookupChanged',
         malformed: 'card.lookupResponseFailed', mismatch: 'card.lookupResponseFailed',
+        // MEDIA-007. A lasting fact about the file, not a passing fault: telling the user
+        // "could not check right now" would send him back to a button that never works.
+        tooLarge: 'card.lookupTooLarge',
       };
       if (Object.hasOwn(errors, res.reason)) return { key: errors[res.reason], params: null };
       if (/^\d{3}$/.test(res.reason || '')) return { key: 'card.lookupHttpError', params: { n: Number(res.reason) } };
@@ -183,10 +186,11 @@
     });
   }
 
-  // `ctx` = { bridge, id, t, notify, onBusy, onApplied }
+  // `ctx` = { bridge, id, t, notify, onBusy, onApplied, visual }
   //   notify(message) — the window's own way of speaking.
   //   onBusy(flag)    — optional, for disabling the control that started this.
   //   onApplied(res)  — optional, called only when the record really changed.
+  //   visual          — optional, false to skip the picture-comparison stage (MEDIA-007).
   async function run(ctx) {
     const o = ctx || {};
     const bridge = o.bridge;
@@ -206,7 +210,13 @@
       res = await bridge.itemLookupMetadata(id);
       // A manual click requests both stages; the owner rejected a second consent
       // prompt. Only a definite MD5 miss falls through, never an error or a busy host.
-      if (res?.status === 'absent' && typeof bridge.itemLookupVisualMetadata === 'function') {
+      //
+      // MEDIA-007. `visual: false` is how a caller says this file is not a picture. The
+      // service refuses the visual stage for a video anyway — this saves the round trip
+      // and, more importantly, keeps the message from saying "looking for similar
+      // pictures" about a clip before the refusal lands.
+      if (res?.status === 'absent' && o.visual !== false
+        && typeof bridge.itemLookupVisualMetadata === 'function') {
         notice.update(t('card.lookupVisualRunning'));
         if (!notice.visible) notify(t('card.lookupVisualRunning'));
         res = await bridge.itemLookupVisualMetadata(id);

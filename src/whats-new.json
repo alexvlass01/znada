@@ -1,4 +1,30 @@
 {
+  "1.9.1": {
+    "en": [
+      { "title": "Identical files in their own window", "text": "Copies found by the library check open in a separate window. Choose which copy to keep, remove the rest in one step and undo if needed. A copy on your desktop is always kept." },
+      { "title": "Better video playback", "text": "The timeline shows how much of an online video has downloaded, and the playhead moves smoothly. The settings button shows the video quality and lets you turn looping on or off." },
+      { "title": "Short clips loop on their own", "text": "Short videos start again when they end, so you don’t have to press play." },
+      { "title": "More about online videos", "text": "See the size and length of an online video before opening it, when the site reports them. Znada also marks online videos you already have." },
+      { "title": "Your usual filters", "text": "The Library remembers your usual set of Photos, GIFs and Videos filters." },
+      { "title": "Small improvements and fixes", "text": "Smoother page transitions, the library trash size in Settings, tag lookup for your own videos, and a fix for the window freezing when opened from the tray." }
+    ],
+    "ru": [
+      { "title": "Одинаковые файлы — в своём окне", "text": "Копии, найденные проверкой библиотеки, открываются в отдельном окне. Выберите, какую оставить, уберите остальные за один шаг и при необходимости отмените. Копия, которая стоит на рабочем столе, всегда остаётся." },
+      { "title": "Видео смотреть удобнее", "text": "На полосе времени видно, сколько онлайн-видео уже скачано, а отметка позиции едет плавно. Кнопка настроек показывает качество видео и включает или выключает повтор." },
+      { "title": "Короткие ролики повторяются сами", "text": "Короткое видео начинается заново, когда заканчивается, — нажимать «Играть» не нужно." },
+      { "title": "Больше сведений об онлайн-видео", "text": "Размер и длительность онлайн-видео видны до открытия, если сайт их сообщает. Znada отмечает и те онлайн-видео, которые у вас уже есть." },
+      { "title": "Привычные фильтры", "text": "Библиотека запоминает ваш обычный набор фильтров «Фото», «GIF» и «Видео»." },
+      { "title": "Мелкие улучшения и исправления", "text": "Плавные переходы между страницами, размер корзины Библиотеки в настройках, поиск тегов для своих видео и исправлено зависание окна, открытого из трея." }
+    ],
+    "uk": [
+      { "title": "Однакові файли — у власному вікні", "text": "Копії, знайдені перевіркою бібліотеки, відкриваються в окремому вікні. Виберіть, яку залишити, приберіть решту за один крок і за потреби скасуйте. Копія, що стоїть на робочому столі, завжди залишається." },
+      { "title": "Відео дивитися зручніше", "text": "На смузі часу видно, скільки онлайн-відео вже завантажено, а позначка позиції рухається плавно. Кнопка налаштувань показує якість відео та вмикає або вимикає повтор." },
+      { "title": "Короткі ролики повторюються самі", "text": "Коротке відео починається знову, коли закінчується, — натискати «Грати» не потрібно." },
+      { "title": "Більше відомостей про онлайн-відео", "text": "Розмір і тривалість онлайн-відео видно до відкриття, якщо сайт їх повідомляє. Znada позначає й ті онлайн-відео, які у вас уже є." },
+      { "title": "Звичні фільтри", "text": "Бібліотека запам’ятовує ваш звичний набір фільтрів «Фото», «GIF» і «Відео»." },
+      { "title": "Дрібні покращення та виправлення", "text": "Плавні переходи між сторінками, розмір кошика Бібліотеки в налаштуваннях, пошук тегів для власних відео й виправлено зависання вікна, відкритого з трею." }
+    ]
+  },
   "1.9.0": {
     "en": [
       { "title": "Watch videos in Znada", "text": "Open videos from your Library or find them in Online on Gelbooru and Danbooru. You can watch online videos before downloading or save them to the Library." },

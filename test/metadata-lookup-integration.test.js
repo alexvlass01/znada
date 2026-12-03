@@ -372,6 +372,35 @@ function itemOf(main, id) {
     unloadMain();
   }
 
+  // --- MEDIA-007: a video in the pool looks up by md5 and refuses visual ---
+  {
+    const userData = makeTempProfile('meta-video');
+    const clip = path.join(userData, 'wallpapers', 'clip.mp4');
+    fs.writeFileSync(clip, PIXELS);
+    const videoId = library.idFor(clip);
+    writeJson(path.join(userData, 'config.json'), {
+      autoSwitch: true,
+      style: 'fill',
+      monitors: {},
+      library: { [videoId]: { id: videoId, type: 'image', path: clip, addedAt: 1, favorite: false, tags: [], author: '', rev: 1 } },
+    });
+    const main = loadMain(userData);
+    main.__test.loadConfig();
+    main.__test.setMetadataBudget({ ratePerMinute: 6000, burst: 500, minGapMs: 0 });
+    const net = installFetch((target) => answerFound(target, HASH));
+    const res = await main.__test.lookupItemMetadata(videoId);
+    const item = itemOf(main, videoId);
+    ok('a video in the pool finds tags, author and source by its md5',
+      res.status === 'found' && item.tags.includes('sky') && item.author === 'artist name' && !!item.source);
+    const beforeVisual = net.urls.length;
+    const visualRes = await main.invoke('item-lookup-metadata', videoId, { action: 'visual' });
+    ok('the visual stage IPC refuses a video without asking any site',
+      visualRes && visualRes.status === 'absent' && visualRes.reason === 'notForVideo'
+      && net.urls.length === beforeVisual);
+    net.restore();
+    unloadMain();
+  }
+
   console.log(`\nAll ${passed} metadata lookup integration tests passed.`);
 })().catch((err) => {
   console.error(err);

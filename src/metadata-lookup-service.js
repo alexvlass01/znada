@@ -25,6 +25,9 @@ const { pathKey } = require('./path-key');
 const { hashFileMd5, HASH_TIMEOUT, ABORT_ERR } = require('./metadata-hash');
 const { createMetadataWorkQueue, raceSignal, abortError } = require('./metadata-work-queue');
 const iqdb = require('./iqdb');
+// MEDIA-007. Which files are videos is the same list the Library and the thumbnail helper
+// use; a second list here would eventually disagree with the card that offered the button.
+const mediaType = require('./media-type');
 const contentRating = require('./content-rating');
 const mediaProxy = require('./media-proxy');
 
@@ -58,6 +61,24 @@ const METADATA_MANUAL_PRIORITY = 10;
 // Hashing reads every byte, so a pathological file is refused rather than holding the
 // queue for minutes. No wallpaper comes close to this.
 const MAX_FINGERPRINT_BYTES = 256 * 1024 * 1024;
+
+// MEDIA-007. A video is where a person actually meets this ceiling: a few minutes of
+// screen capture is already bigger than a wallpaper collection. The limit itself stays —
+// raising it would mean holding the one worker for minutes — but the answer has to say
+// what it is. "Could not check right now" sends the user back to a button that will never
+// work for this file; only the file being too big is a lasting fact.
+//
+// Asks the file, not the record: a pool record carries no byte size, and the record's
+// path is the only thing either of them is sure of.
+async function isTooLargeForFingerprint(item) {
+  if (!item || !mediaType.isVideoPath(item.path)) return false;
+  try {
+    const stat = await fs.promises.stat(item.path);
+    return stat.isFile() && stat.size > MAX_FINGERPRINT_BYTES;
+  } catch {
+    return false;   // Unreadable is not "too large": the ordinary path says what happened.
+  }
+}
 
 // Only the ordinary intra-operation separation is worth waiting inside the sole worker.
 // A long/custom host policy must surface as busy rather than monopolise the queue.
@@ -281,7 +302,7 @@ function create(deps) {
   // The file's fingerprint, from cache when the file has not changed since it was hashed.
   // Streamed rather than read whole: a fingerprint is needed for files far larger than a
   // thumbnail, and holding one in memory for the sake of one hash is pure waste.
-  async function fingerprintForFile(filePath, kind = 'md5', parentSignal) {
+  async function fingerprintForFile(filePath, kind = 'md5', parentSignal, allowLarge = false) {
     const store = metadataCacheStore();
     metadataStore.evict(store, clock());
     const key = fingerprint.fileKey(filePath);
@@ -323,7 +344,7 @@ function create(deps) {
           return { error: 'missing' };
         }
         if (!stat.isFile()) return { error: 'missing' };
-        if (stat.size <= 0 || stat.size > MAX_FINGERPRINT_BYTES) return { error: 'unsupported' };
+        if (stat.size <= 0 || (!allowLarge && stat.size > MAX_FINGERPRINT_BYTES)) return { error: 'unsupported' };
 
         const stamp = fingerprint.stampOf(stat);
         const cached = fingerprint.valueOf(store.files[key], stamp, kind);
@@ -582,6 +603,9 @@ function create(deps) {
     if (!item || item.type !== 'image') return { status: 'error', reason: 'unsupported' };
     const filePath = item.path;
     if (!isAuthorizedItemPath(filePath)) return { status: 'error', reason: 'denied' };
+    // MEDIA-007, before the queue: a video this size can never be fingerprinted, so it
+    // must not take a turn away from the lookups that can finish.
+    if (await isTooLargeForFingerprint(item)) return { status: 'error', reason: 'tooLarge' };
 
     return schedule(`item:${id}`, async (signal) => {
       // Re-read rather than close over the record above: this runs behind a queue, so the
@@ -631,6 +655,12 @@ function create(deps) {
       if (isMoveRunning()) return { status: 'error', reason: libraryFreeze.MOVE_RUNNING };
       const item = library.getItem(getConfig().library, id);
       if (!item || item.type !== 'image' || !isAuthorizedItemPath(item.path)) return { status: 'error', reason: 'denied' };
+      // MEDIA-007. IQDB compares a PICTURE with pictures and answers "that post" from 80%
+      // resemblance. A frame cut out of a video is not the video: a clip and a still from
+      // it, or two clips of one scene, would pass that bar, and the tags would then be
+      // written onto a file that is not the post we were shown. Photos only, decided here
+      // rather than only in the window that offers the button.
+      if (mediaType.isVideoPath(item.path)) return { status: 'absent', reason: 'notForVideo' };
       const print = await fingerprintForFile(item.path, 'md5', signal);
       if (signal.aborted) return { status: 'error', reason: 'timeout' };
       if (print.error) return { status: 'error', reason: print.error };
@@ -763,6 +793,7 @@ function create(deps) {
     // a file is hashed once for every check that needs it — never into a second cache
     // with a second writer to the same file.
     fingerprint: (filePath) => fingerprintForFile(filePath, 'md5'),
+    fingerprintDuplicate: (filePath) => fingerprintForFile(filePath, 'md5', undefined, true),
     cachedFingerprint: (filePath) => cachedFingerprintForFile(filePath, 'md5'),
     // On quit: losing the journal costs no user data, but it does cost the memory of
     // which catalogues were already asked.

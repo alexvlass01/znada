@@ -45,6 +45,7 @@ const { createDataSnapshots } = require('./src/data-snapshots'); // DATA-001: п
 const metadataLookup = require('./src/metadata-lookup'); // кого спрашивать, стоит ли и что это значит
 const metadataLookupServiceMod = require('./src/metadata-lookup-service'); // CODE-001: отпечаток, бюджет запросов, журнал, запись в фото
 const { createLibraryChecks } = require('./src/library-checks'); // LIB-030: фоновый проход по библиотеке, одинаковые файлы
+const libraryTrashSummary = require('./src/library-trash-summary'); // LIB-029: сколько записей в корзине и сколько весят их файлы
 const onlineHave = require('./src/online-have'); // LIB-031: карточка «Онлайн», которая уже есть в библиотеке
 const coalesce = require('./src/coalesce'); // склейка частых рассылок конфига в интерфейс
 const { createTrayController } = require('./src/tray'); // системный трей (меню + иконка)
@@ -65,6 +66,7 @@ const cloudContracts = require('./src/cloud/contracts.cjs');
 const usagePingMod = require('./src/usage-ping'); // TELEM-001: обязательный минимальный сигнал использования
 const cloudOauth = require('./src/cloud/oauth');
 const { createCloudSession } = require('./src/cloud/session'); // CODE-001: bearer, OAuth and account state
+const { createDetailsLookup } = require('./src/cloud/provider');
 const cloudDevProfile = require('./src/cloud/dev-profile'); // isolated userData for explicit staging launches
 const diagnosticsGate = require('./src/diagnostics-gate'); // production-safe gate for dev-only diagnostics
 const devLaunchGate = require('./src/dev-launch-gate'); // COLLAB-003: is this a DEV/DIAG check launch (the rest is dev-only)
@@ -918,9 +920,13 @@ function broadcastLiveFolderChanges(summaries, recheckFingerprints = false) {
   const changed = (Array.isArray(summaries) ? summaries : []).filter((summary) => summary && summary.changed);
   if (changed.length || recheckFingerprints) libraryChecks.schedule();
   if (!changed.length || !mainWindow || mainWindow.isDestroyed()) return;
+  const replacedPaths = Array.from(new Set(changed.flatMap((summary) => (
+    Array.isArray(summary.replacedPaths) ? summary.replacedPaths : []
+  ))));
   diagCountSend('live-folders-changed');
   mainWindow.webContents.send('live-folders-changed', {
     folderIds: changed.map((summary) => summary.id),
+    ...(replacedPaths.length ? { replacedPaths } : {}),
   });
 }
 
@@ -938,6 +944,7 @@ function refreshLiveFolders(folderIds = null, force = false) {
       let changed = false;
       let added = 0;
       let removed = 0;
+      const replacedPaths = [];
       let batchNotified = false;
 
       const reconcile = (status, entries, notify = false) => {
@@ -950,12 +957,14 @@ function refreshLiveFolders(folderIds = null, force = false) {
           now: scanNow,
           status,
           entries,
+          detectReplacements: force,
         });
         changed = changed || result.contentChanged;
         added += result.added;
         removed += result.removed;
+        if (Array.isArray(result.replaced) && result.replaced.length) replacedPaths.push(...result.replaced);
         if (notify && result.contentChanged) {
-          broadcastLiveFolderChanges([{ id: item.id, changed: true }]);
+          broadcastLiveFolderChanges([{ id: item.id, changed: true, replacedPaths: result.replaced }]);
           batchNotified = true;
         }
         return result;
@@ -966,7 +975,8 @@ function refreshLiveFolders(folderIds = null, force = false) {
         // never reads it — it scans with playlist.scanFolder.
         imageExts: playlist.LIBRARY_EXTS,
         batchSize: 10000,
-        knownPaths: liveFolderIndex.knownPathKeys(item.id),
+        // Forced scans (watcher/manual refresh) re-stat known files so same-name replacements are detected (BUG-081).
+        knownPaths: force ? undefined : liveFolderIndex.knownPathKeys(item.id),
         onBatch: async (entries) => { reconcile('partial', entries, true); },
       });
       folderScanFreshAt.set(item.id, Date.now());
@@ -998,6 +1008,7 @@ function refreshLiveFolders(folderIds = null, force = false) {
         changed,
         added,
         removed,
+        replacedPaths: Array.from(new Set(replacedPaths)),
         // Full batches have already notified the renderer. A final remainder or
         // deletion still needs one notification after the completed scan.
         notified: batchNotified && !finalResult.contentChanged,
@@ -1889,7 +1900,11 @@ function createWindow() {
 function bringToFront(win) {
   if (!win || win.isDestroyed()) return;
   if (win.isMinimized()) win.restore();
-  if (!win.isVisible()) win.show();
+  // BUG-090: always, not only when isVisible() is false. A window that another program put
+  // back on screen with a plain Win32 ShowWindow is visible to Windows, but Chromium was never
+  // told: the page stays hidden and draws no frames, a frozen picture. Only Electron's own
+  // show() wakes it; on a window that is really showing it changes nothing.
+  win.show();
   win.focus();
   // Windows often suppresses focus from a background process; this flicker
   // reliably pulls the window to the foreground.
@@ -1947,6 +1962,9 @@ function createGalleryWindow() {
   });
   galleryVideo = createVideoPlayer({ app, sharedTexture, window: galleryWindow,
     createWorker: () => utilityProcess.fork(path.join(__dirname, 'src', 'video-worker.js'), [], { serviceName: 'Znada video decoder', stdio: 'ignore' }),
+    onOnlineMetadata(key, facts) {
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('online-video-metadata', { key, facts });
+    },
     resolveEntry(index) {
       const entry = galleryPayload.items[index];
       if (entry?.kind === 'internet' && online.allowedVideo(entry.raw)) {
@@ -2360,6 +2378,7 @@ const libraryChecks = createLibraryChecks({
   isEnabled: () => !config.libraryChecks || config.libraryChecks.duplicates !== false,
   listFiles: libraryCheckFiles,
   fingerprint: (p) => metadataService.fingerprint(p),
+  fingerprintDuplicate: (p) => metadataService.fingerprintDuplicate(p),
   // LIB-031. Without reading the file: what the Online cards can know right after launch.
   cachedFingerprint: (p) => metadataService.cachedFingerprint(p),
   // A move of Znada's own folder copies files the pass would otherwise be reading.
@@ -2456,7 +2475,7 @@ function broadcastWallpaperTheme(theme = wallpaperThemeName()) {
 const IPC_MAIN_ONLY = [
   'favorites-list', 'bookmark-resolve', 'bookmark-tags', 'bookmark-sync-status', 'bookmark-sync-retry',
   'add-slot-folder', 'add-slot-images', 'add-slot-paths', 'apply-now', 'check-for-updates',
-  'clear-slot', 'cloud-favorite', 'cloud-favorites', 'cloud-session', 'cloud-signin',
+  'clear-slot', 'cloud-card-details', 'cloud-favorite', 'cloud-favorites', 'cloud-session', 'cloud-signin',
   'cloud-signin-cancel', 'cloud-signout', 'create-shortcuts', 'current-image',
   'cycle-theme-override',
   'detect-location', 'event-log-clear', 'event-log-get', 'expand-folders', 'feature-flags',
@@ -2468,7 +2487,7 @@ const IPC_MAIN_ONLY = [
   'library-assign-records', 'library-delete-forever', 'library-ensure-sizes',
   'library-hidden-list', 'library-materialize', 'library-path-sizes', 'library-recent',
   'library-removal-answer',
-  'library-refresh', 'library-remove-tag', 'library-restore', 'library-toggle-favorite',
+  'library-refresh', 'library-remove-tag', 'library-restore', 'library-trash-summary', 'library-toggle-favorite',
   'media-folder-move', 'media-folder-pick', 'media-folder-plan', 'media-folder-state',
   'media-folder-stop',
   'library-checks-state', 'library-checks-ack', 'library-duplicates',
@@ -2717,6 +2736,9 @@ const {
   cloudHandleAuthError, cloudAuthState, cancelCloudSignin, appSession,
 } = cloudSession;
 
+const cloudCardDetails = createDetailsLookup(appSession);
+ipcMain.handle('cloud-card-details', (e, id) => cloudCardDetails(id));
+
 // Download a catalog image into the local Library — fetches a FRESH signed URL at
 // click time (never a stale catalog thumb URL), then reuses the existing safe import.
 // PERF-010: the grid and the viewer adding the same catalogue picture at once share one
@@ -2865,6 +2887,13 @@ const SETTINGS_FIELDS = {
   notifyOnFailure: asBool,
   gameModeBlock: asBool,
   librarySort: asOneOf('added', 'name', 'size', 'shuffle'),
+  // LIB-033. The whole list of remembered kinds, known names only, no repeats, never empty —
+  // the window cannot clear the last tick, so an empty list is not a choice it could make.
+  libraryKinds: (v) => {
+    if (!Array.isArray(v) || !v.length || new Set(v).size !== v.length) return REJECT_SETTING;
+    if (!v.every((kind) => configMod.LIBRARY_KINDS.includes(kind))) return REJECT_SETTING;
+    return configMod.normalizeLibraryKinds(v);
+  },
   viewerBackground: asOneOf('ambient', 'charcoal', 'aurora', 'color'),
   onlineSort: asOneOf('date_added', 'toplist', 'random', 'views'),
   onlineSources: (value, current) => onlineSources.patch(value, current, providerRegistry.PROVIDERS) || REJECT_SETTING,
@@ -3096,9 +3125,15 @@ ipcMain.handle('clear-slot', (e, monitorId, which) => {
 // ---- Библиотека (пул контента, независимый от назначения на мониторы) ----
 
 // Добавить выбранные фото в пул (диалог мультивыбора), БЕЗ привязки к слоту.
-ipcMain.handle('library-add-images', async () => {
+ipcMain.handle('library-add-images', async (_event, fromStorage) => {
+  const recover = fromStorage === true;
+  const storage = wallpapersDir();
+  if (recover && managedRootStatus().state !== 'ready') {
+    return { config, added: 0, error: 'media_root_unavailable' };
+  }
   const res = await dialog.showOpenDialog(mainWindow, {
-    title: tMain('library.addPhotos'),
+    title: recover ? tMain('library.recoverPicker') : tMain('library.addPhotos'),
+    ...(recover ? { defaultPath: storage } : {}),
     properties: ['openFile', 'multiSelections'],
     // MEDIA-002: the Library takes video too; a monitor's own dialog stays IMG_FILTERS.
     filters: [{
@@ -3107,6 +3142,12 @@ ipcMain.handle('library-add-images', async () => {
     }],
   });
   if (res.canceled || !res.filePaths.length) return { config, added: 0 };
+  if (recover) return withLibraryLock(async () => {
+    if (mediaMoveRunning || storage !== wallpapersDir() || managedRootStatus().state !== 'ready') {
+      return { config, added: 0, error: 'media_root_unavailable' };
+    }
+    return recoverOwnCopies(res.filePaths);
+  });
   for (const chosen of res.filePaths) grantMediaPath(chosen);
   return withLibraryLock(async () => {
     const imported = await libraryService.importLibraryImages(res.filePaths);
@@ -3114,6 +3155,37 @@ ipcMain.handle('library-add-images', async () => {
     return { config, added: imported.added };
   });
 });
+
+// The chooser supplies an exact file path. A swept file may have been renamed by GC,
+// so guessing by its old basename could pick a different photo. Use the existing
+// exclusive import for .trash files and leave the selected source where it is.
+/** @param {string[]} paths */
+async function recoverOwnCopies(paths) {
+  if (configStore.sweepBlocked()) return { config, added: 0, error: 'recovery_unavailable' };
+  const reservedPaths = referencedFiles();
+  const extensions = playlist.LIBRARY_EXTS;
+  const archive = trashDirPath();
+  let added = 0;
+  for (const src of paths) {
+    if (!itemDetails.isValidAbsolutePath(src) || !extensions.has(path.extname(src).toLowerCase())) continue;
+    const inRoot = isOwnWallpaperCopy(src);
+    if (!inRoot && !isDirectChildPath(src, archive)) continue;
+    if (reservedPaths.has(pathKey(src))) continue;
+    try {
+      if (!fs.lstatSync(src).isFile() || (!inRoot && !fs.lstatSync(archive).isDirectory())) continue;
+      const restoredPath = inRoot ? src : await managedFolder.importWallpaper(src, { reservedPaths });
+      const key = pathKey(restoredPath);
+      if (reservedPaths.has(key) || !fs.lstatSync(restoredPath).isFile()) continue;
+      if (addToPool('image', restoredPath)) {
+        reservedPaths.add(key);
+        added++;
+      }
+    } catch (err) { console.error('library: recovery import failed', src, err); }
+  }
+  if (!added) return { config, added, error: 'recovery_unavailable' };
+  const error = saveConfig() ? null : 'recovery_save_failed';
+  return { config, added, error };
+}
 
 // Добавить папку-источник в пул (живое сканирование, файлы не копируем).
 // ---------------------------------------------------------------------------
@@ -3452,6 +3524,15 @@ ipcMain.handle('library-path-sizes', async (e, paths) => {
   }
   return out;
 });
+
+// LIB-029. The settings row "Library trash": how many records it holds and how much
+// the still-existing files behind them weigh. Main walks its OWN config here — the
+// window sends no paths (SEC-002), so a removed photo from a watched folder counts
+// even when that folder is no longer connected, and no path grant is involved.
+// Read-only: the module only stats, asynchronously and with bounded concurrency,
+// so thousands of records never block the main loop (src/library-trash-summary.js).
+const trashSummary = libraryTrashSummary.createTrashSummary({ stat: (p) => fs.promises.stat(p) });
+ipcMain.handle('library-trash-summary', async () => trashSummary.summarize(config.libraryTrash));
 
 // --- Details view ("Подробнее") -----------------------------------------
 // Metadata the pool does not store: file size, modification time and true pixel
@@ -4377,6 +4458,9 @@ ipcMain.handle('library-duplicates', () => {
           addedAt: (seen && seen.addedAt) || 0,
           modifiedAt: (seen && seen.modifiedAt) || 0,
           aspect: (seen && seen.aspect) || 0,
+          // LIB-034: Znada's own import/download copy. The window says so in words instead
+          // of showing its hashed name, and by default keeps the user's own file instead.
+          own: isOwnWallpaperCopy(p),
         };
       }),
     })),

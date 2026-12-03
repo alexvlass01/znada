@@ -66,7 +66,7 @@ contextBridge.exposeInMainWorld('api', {
   folderEntries: (dir) => ipcRenderer.invoke('folder-entries', dir),
 
   // Библиотека (пул контента)
-  libraryAddImages: () => ipcRenderer.invoke('library-add-images'),
+  libraryAddImages: (fromStorage = false) => ipcRenderer.invoke('library-add-images', fromStorage === true),
   libraryAddFolder: () => ipcRenderer.invoke('library-add-folder'),
   libraryAddPaths: (paths) => ipcRenderer.invoke('library-add-paths', paths),
   // Records are { path, id? }: every card knows its path, only some have a pool id.
@@ -93,6 +93,9 @@ contextBridge.exposeInMainWorld('api', {
   cardCopyFile: (card) => ipcRenderer.invoke('card-copy-file', card),
   cardSaveAs: (card) => ipcRenderer.invoke('card-save-as', card),
   libraryHiddenList: () => ipcRenderer.invoke('library-hidden-list'),
+  // LIB-029. Read-only count + weight of the library trash for the settings row.
+  // Main reads its own config; the window sends no paths.
+  libraryTrashSummary: () => ipcRenderer.invoke('library-trash-summary'),
   libraryRestore: (paths) => ipcRenderer.invoke('library-restore', paths),
   libraryDeleteForever: (paths) => ipcRenderer.invoke('library-delete-forever', paths),
   libraryRefresh: () => ipcRenderer.invoke('library-refresh'),
@@ -142,6 +145,7 @@ contextBridge.exposeInMainWorld('api', {
   // Znada Cloud (C2): safe capability state only (environment/available/reason).
   getCloudCapability: () => ipcRenderer.invoke('get-cloud-capability'),
   cloudAdd: (item) => ipcRenderer.invoke('cloud-add', item),
+  cloudCardDetails: (id) => ipcRenderer.invoke('cloud-card-details', id),
   // Znada Cloud account (C4): token stays in main; renderer only sees profile state.
   cloudSession: () => ipcRenderer.invoke('cloud-session'),
   cloudSignin: () => ipcRenderer.invoke('cloud-signin'),
@@ -159,6 +163,7 @@ contextBridge.exposeInMainWorld('api', {
   internetAdd: (item, query, requestId) => ipcRenderer.invoke('internet-add', item, query, requestId),
   cancelInternetVideo: (requestId) => ipcRenderer.invoke('internet-cancel-video', requestId),
   onInternetVideoProgress: (cb) => { ipcRenderer.on('internet-video-progress', (_event, progress) => cb(progress)); },
+  onOnlineVideoMetadata: (cb) => { ipcRenderer.on('online-video-metadata', (_event, update) => cb(update)); },
   openGalleryViewer: (payload) => ipcRenderer.invoke('gallery-open', payload),
   setSlideshow: (patch) => ipcRenderer.invoke('set-slideshow', patch),
   setSlideshowIndex: (monitorId, which, index) => ipcRenderer.invoke('set-slideshow-index', monitorId, which, index),

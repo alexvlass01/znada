@@ -163,7 +163,7 @@ const names = (entries) => Array.from(entries, (entry) => (entry.item ? entry.it
     allViewToken: 1,
     LibrarySearch,
     $: (selector) => ({
-      '#libGrid': {}, '#libEmpty': empty, '#libFilterPopover': {},
+      '#libGrid': {}, '#libEmpty': empty, '#libFilterPopover': { addEventListener: (type, fn) => { if (type === 'click') ctx.popoverClick = fn; } },
       '#libKindOptions': { addEventListener: (type, fn) => { if (type === 'change') ctx.kindListener = fn; } },
     })[selector],
     bindAnchoredPopover: () => {},
@@ -176,7 +176,8 @@ const names = (entries) => Array.from(entries, (entry) => (entry.item ? entry.it
     renderEntriesLazily: (_grid, entries) => { ctx.shown = entries; },
     inRemovedView: () => ctx.LIB.filter === 'removed',
     // MEDIA-004: the real kind code below, with main's answers faked.
-    KIND: { on: ['photo', 'gif', 'video'], moving: new Map(), asking: new Set(), queue: [], pumping: false, version: 0 },
+    kindSaving: false,
+    KIND: { on: ['photo', 'gif', 'video'], saved: ['photo', 'gif', 'video'], moving: new Map(), asking: new Set(), queue: [], pumping: false, version: 0 },
     activePage: 'library',
     kindRenders: 0,
     selectionCleared: 0,
@@ -203,7 +204,7 @@ const names = (entries) => Array.from(entries, (entry) => (entry.item ? entry.it
   for (const name of ['renderAllView', 'renderFolderView', 'renderRemovedView', 'pumpKindCheck']) {
     vm.runInContext('async ' + functionSource(renderer, name), ctx);
   }
-  for (const name of ['kindFilterApplies', 'kindFilterActive', 'entryKind', 'scheduleKindCheck', 'retryUnreadKinds', 'setKindTick', 'initLibraryFilterMenu']) {
+  for (const name of ['kindFilterApplies', 'kindFilterActive', 'entryKind', 'scheduleKindCheck', 'retryUnreadKinds', 'setKindTick', 'initLibraryFilterMenu', 'resetKinds']) {
     vm.runInContext(functionSource(renderer, name), ctx);
   }
 
@@ -347,6 +348,22 @@ const names = (entries) => Array.from(entries, (entry) => (entry.item ? entry.it
   same('Kind: the ticks do not reach the trash', names(ctx.shown), ['a.jpg']);
   ctx.KIND.on = ['photo', 'gif', 'video'];
 
+  // LIB-033. The window opens on the remembered set, never on what a past session left;
+  // "Reset" brings back the remembered set through the same redraw as a tick.
+  ctx.config.libraryKinds = ['video', 'photo'];
+  ctx.KIND.on = ['gif'];
+  ctx.initLibraryFilterMenu();
+  same('Usual set: the window opens on the remembered kinds', [ctx.KIND.on, ctx.KIND.saved], [['photo', 'video'], ['photo', 'video']]);
+  tick('gif', true);
+  const before = ctx.kindRenders;
+  ctx.popoverClick({ target: { closest: (sel) => (sel === '[data-act]' ? { dataset: { act: 'reset' } } : null) } });
+  same('Usual set: "Reset" goes back to the remembered kinds and redraws', [ctx.KIND.on, ctx.kindRenders - before], [['photo', 'video'], 1]);
+  ctx.resetKinds();
+  same('Usual set: "Reset" on the usual set does nothing', ctx.kindRenders - before, 1);
+  delete ctx.config.libraryKinds;
+  ctx.KIND.on = ['photo', 'gif', 'video'];
+  ctx.KIND.saved = ['photo', 'gif', 'video'];
+
   // The trash lists paths, not records: names only, and a tag chosen before cannot empty it.
   const trash = async (q, tag = '') => {
     Object.assign(ctx.LIB, { filter: 'removed', q, tags: tag ? [tag] : [], folderPath: null });
@@ -407,8 +424,9 @@ const names = (entries) => Array.from(entries, (entry) => (entry.item ? entry.it
     LIB: { filter: 'all', q: 'sky', tags: [] },
     config: { library: library(), monitors: {} },
     LibrarySearch,
-    renderConfig() {}, renderHome() {}, refreshOnlineAddedState() {}, refreshAssignedHighlights() {},
+    renderConfig() {}, renderHome() {}, refreshDuplicatesWindowSoon() {}, refreshOnlineAddedState() {}, refreshAssignedHighlights() {},
     refreshFavoriteHighlights() {}, applyThemeToUI() {},
+    activePage: 'library', // LIB-029: the trash row refresh in onConfig stays off the Library path
     $: (selector) => (selector === '#viewLibrary' ? { hidden: false } : null),
     document: { hidden: false },
     deferredLiveRefresh: { mark() {} },
@@ -422,7 +440,7 @@ const names = (entries) => Array.from(entries, (entry) => (entry.item ? entry.it
   };
   vm.createContext(hctx);
   for (const name of ['baseName', 'libMatchesTag', 'libraryContentSig', 'libSearchMembershipChanged', 'assignedIds',
-    'assignedSig', 'sameTags', 'isFavoriteOnlyLibraryChange']) {
+    'assignedSig', 'sameTags', 'isFavoriteOnlyLibraryChange', 'trashSignature']) {
     vm.runInContext(functionSource(renderer, name), hctx);
   }
   vm.runInContext(onConfigSource(renderer), hctx);

@@ -96,5 +96,13 @@
     return sel.includes(kind);
   }
 
-  return { KINDS, CAN_MOVE, normalize, isNarrowed, toggle, needsMotion, mayMove, kindOf, matches };
+  // LIB-033. Two choices are the same when they let the same kinds through; the order a
+  // stored list came in does not matter.
+  function same(a, b) {
+    const x = normalize(a);
+    const y = normalize(b);
+    return x.length === y.length && x.every((kind, i) => kind === y[i]);
+  }
+
+  return { KINDS, CAN_MOVE, normalize, isNarrowed, same, toggle, needsMotion, mayMove, kindOf, matches };
 }));

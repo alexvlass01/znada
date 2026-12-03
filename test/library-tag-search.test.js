@@ -275,7 +275,6 @@ ok('context records the unified placeholder and empty-state roles', contexts.ent
     renderLibrary() { ctx.renders++; ctx.allViewToken++; },
     exitFolderState() { ctx.LIB.folderPath = null; ctx.LIB.crumbs = []; },
     inRemovedView: () => ctx.LIB.filter === 'removed',
-    inDuplicatesView: () => ctx.LIB.filter === 'duplicates',
     // MEDIA-004: the kind of file is tested in library-search.test.js; nothing is narrowed here.
     kindFilterActive: () => false, renderLibFilterButton() {},
     KIND: { on: ['photo', 'gif', 'video'], version: 0 },

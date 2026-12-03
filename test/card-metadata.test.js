@@ -124,6 +124,96 @@ function harness(reply, opts = {}) {
   ok('an online card that was never downloaded cannot: there is no local file to hash',
     !CardActions.actionsFor(CardActions.internetSubject({ page: 'https://x/1', full: 'https://x/a.jpg' })).some((a) => a.id === 'lookupMeta'));
 
+  // MEDIA-007. A video is looked up like a photo, by the same fingerprint of the same
+  // bytes. The registry is where the old blanket refusal lived, so this is where the
+  // change has to be visible — and the neighbouring refusals must stay put.
+  const videoPooled = CardActions.localSubject(
+    { path: 'C:/x/clip.mp4', type: 'image', id: 'v1' }, { id: 'v1', type: 'image', path: 'C:/x/clip.mp4' });
+  const videoIds = CardActions.actionsFor(videoPooled).map((a) => a.id);
+  ok('a video can be looked up now', videoIds.includes('lookupMeta'));
+  ok('and still cannot be assigned or copied, which is not what MEDIA-007 changed',
+    !videoIds.includes('assign') && !videoIds.includes('copyFile'));
+  ok('a removed video still cannot be looked up, so the side door stays shut',
+    !has(CardActions.localSubject(
+      { path: 'C:/x/clip.mp4', type: 'image', id: 'v1', removedView: true },
+      { id: 'v1', type: 'image', path: 'C:/x/clip.mp4' })));
+
+  // --- the parts of a video lookup that are not like a photo ---------------
+  //
+  // Both differences are the service's: a file over the fingerprint ceiling is a lasting
+  // fact about that file, and a frame cut out of a clip is not the clip, so the
+  // picture-comparison stage must not run. CM.changedRecord and the message table are the
+  // renderer's half of both.
+  ok('a file too large to look up says exactly that, not "could not check right now"',
+    CardMetadata.outcomeMessage({ status: 'error', reason: 'tooLarge' }).key === 'card.lookupTooLarge'
+    && CardMetadata.outcomeMessage({ status: 'error', reason: 'tooLarge' }).key !== 'card.lookupFailed');
+
+  // The visual stage is skipped by the CALLER saying so, and the skip is worth nothing
+  // unless a photo still gets the stage: both endings are run for real through harness().
+  {
+    // The harness builds its own bridge and keeps it to itself, so these two run through
+    // CardMetadata.run directly with the same tiny bridge shape.
+    let visualCalls = 0;
+    const bridge = {
+      itemLookupMetadata: async () => ({ status: 'absent' }),
+      itemLookupVisualMetadata: async () => { visualCalls += 1; return { status: 'absent' }; },
+    };
+    await CardMetadata.run({ bridge, id: 'p1', t: (k) => k, notify: () => {} });
+    ok('a photo that misses by md5 still falls through to the picture comparison', visualCalls === 1);
+  }
+  {
+    let visualCalls = 0;
+    const bridge = {
+      itemLookupMetadata: async () => ({ status: 'absent' }),
+      itemLookupVisualMetadata: async () => { visualCalls += 1; return { status: 'absent' }; },
+    };
+    const res = await CardMetadata.run({
+      bridge,
+      id: 'v1',
+      t: (k) => k,
+      notify: () => {},
+      visual: false,
+    });
+    ok('a video that misses by md5 does not: its frame is not the clip',
+      visualCalls === 0 && res?.status === 'absent');
+  }
+  {
+    // Main window card menu and Details sheet both call runMetadataLookup; it must pass
+    // visual: false for a video so the main window neither says "looking for similar
+    // pictures" nor calls itemLookupVisualMetadata.
+    const vmMain = require('vm');
+    const MediaKind = require('../renderer/media-kind');
+    const rendererSrc = require('fs')
+      .readFileSync(require('path').join(__dirname, '..', 'renderer', 'renderer.js'), 'utf8');
+    const match = rendererSrc.match(/function runMetadataLookup\(id, opts\) \{[\s\S]*?\n\}/);
+    assert.ok(match, 'runMetadataLookup present in renderer.js');
+    let visualCalls = 0;
+    const said = [];
+    const runMetadataLookup = vmMain.runInNewContext(`(${match[0]})`, {
+      CardMetadata,
+      config: {
+        library: {
+          v1: { id: 'v1', type: 'image', path: 'C:/x/clip.mp4' },
+          p1: { id: 'p1', type: 'image', path: 'C:/x/still.jpg' },
+        },
+      },
+      window: {
+        MediaKind,
+        api: {
+          itemLookupMetadata: async () => ({ status: 'absent' }),
+          itemLookupVisualMetadata: async () => { visualCalls += 1; return { status: 'absent' }; },
+        },
+      },
+      t: (k) => k,
+      toast: (msg) => said.push(msg),
+    });
+    await runMetadataLookup('v1');
+    ok('main-window lookup skips the visual stage and its wording for a video',
+      visualCalls === 0 && said.join(',') === 'card.lookupRunning,card.lookupNothing');
+    await runMetadataLookup('p1');
+    ok('main-window lookup still runs the visual stage for a photo', visualCalls === 1);
+  }
+
   // --- the third surface ---------------------------------------------------
   //
   // Owner QA 2026-08-28: in the fullscreen viewer the menu offered "Найти теги и

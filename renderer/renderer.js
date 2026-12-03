@@ -200,7 +200,7 @@ function buildBookmarkCard(entry) {
       Object.assign(item, result.item, { bookmarkKey: entry.key,
         tags: [...new Set([...(result.item.tags || []), ...(entry.record.metadata.user_tags || [])])] });
       if (item.width && item.height) setLibCardAspect(card, item.width / item.height);
-      if (window.MediaKind.isOnlineVideo(item)) window.MotionBadge.sync(card, window.MotionBadge.fromVideo(item), t);
+      if (window.MediaKind.isOnlineVideo(item)) window.MotionBadge.sync(card, window.MotionBadge.fromVideo(onlineVideoMetadata.forItem(item)), t);
       LIB.queryScope = null;
       renderLibRailTags();
     }
@@ -625,6 +625,13 @@ function refreshTexts() {
   renderAboutVersion();         // release date in the new language
   renderEventLog();             // BUG-055: journal rows, including the empty-journal line
   renderMediaFolderRow();       // BUG-055: "in the profile" label of the media folder
+  if (activePage === 'prefs') renderTrashSummary(); // LIB-029: the trash summary in the new language
+  // LIB-030: the identical-files summary follows the language switch too. It is drawn
+  // only by renderLibraryChecksRow; without this it keeps the old language until the
+  // next IPC push from main. A missing summary must NOT be rendered as null — s = {}
+  // reads as "not checked" and freezes the row on the "checking…" placeholder — so the
+  // row keeps whatever it had (the placeholder dash from the page itself) until main answers.
+  if (activePage === 'prefs' && libraryChecksSummary) renderLibraryChecksRow(libraryChecksSummary);
   WhatsNewDialog.close();       // an open What's new must not keep stale language
   closeLibPopup();             // a visible card menu must not keep stale language
   syncSelectionUI();            // checkbox labels + floating selection toolbar
@@ -702,6 +709,7 @@ async function undoLastRemoval(token) {
   else renderLibrary();
   renderPreviews();
   renderHome();
+  refreshDuplicatesWindowSoon();
   if (res.failed > 0) {
     const msg = res.restored > 0
       ? [t('library.restoredToast', { n: res.restored }), t('library.undoFailed')].join(' · ')
@@ -719,7 +727,7 @@ async function undoLastRemoval(token) {
 function toastRemoved(count, undoToken, evicted) {
   const msg = [
     t('library.removedToastN', { n: count }),
-    evicted > 0 ? t('library.trashEvictedN', { n: evicted }) : '',
+    evicted > 0 ? t('library.trashOlderEntriesN', { n: evicted }) : '',
   ].filter(Boolean).join(' · ');
   if (undoToken) toastAction(msg, t('library.undo'), () => undoLastRemoval(undoToken), { deadline: true });
   else toast(msg);
@@ -1387,21 +1395,19 @@ const LIB = {
 // Every "is this allowed here" check asks this one question, so a new view or a new
 // card type cannot quietly grow an action the trash is not supposed to have.
 function inRemovedView() { return LIB.filter === 'removed'; }
-// LIB-030. Identical files, opened from the notification or from Settings — never from the
-// rail (the owner did not want a permanent place for it in the Library). The cards are
-// ordinary library cards; only the list and its order are this view's own.
-function inDuplicatesView() { return LIB.filter === 'duplicates'; }
 
 // MEDIA-004. The Library's "Filters": which kinds of file show (photo, GIF, video). The
-// choice lives in the window only and is everything again after a restart (owner
-// 2026-11-07: a filter forgotten across a restart reads as "my photos are gone"; keeping
-// it is LIB-033). It applies in "All", "Favorites" and inside an opened folder — the
+// choice starts as the person's usual set (LIB-033, config.libraryKinds) and a change
+// they did not remember ends with the window (owner 2026-11-07: a filter forgotten across
+// a restart reads as "my photos are gone"). It applies in "All", "Favorites" and an opened folder — the
 // views of single files — and narrows the list in libNarrow, beside the search and tags,
 // before the one shared grid sees it.
 const KIND = {
   on: window.LibraryKind.KINDS.slice(),
+  saved: window.LibraryKind.KINDS.slice(), // LIB-033: the person's usual set (config.libraryKinds)
   moving: new Map(),   // path key -> true (moves) / false (still) / null (unreadable for now)
   asking: new Set(),   // path keys whose answer is on its way
+  staleAsking: new Set(), // path keys replaced on disk while a motion request was in flight (BUG-081)
   queue: [],
   pumping: false,
   version: 0,          // bumped as answers arrive, so a tab switch back rebuilds
@@ -1425,6 +1431,22 @@ function entryKind(entry, itemOf) {
     const moving = KIND.moving.get(normPathKey(p));
     return moving === null ? false : moving;
   });
+}
+// BUG-081: drop cached motion/thumb/aspect only for paths that changed on disk so unreplaced
+// files keep their cached state and are never re-read.
+function invalidateReplacedPaths(paths) {
+  if (!Array.isArray(paths) || !paths.length) return;
+  let cleared = false;
+  for (const p of paths) {
+    const key = normPathKey(p);
+    if (!key) continue;
+    KIND.moving.delete(key);
+    if (KIND.asking.has(key) && KIND.staleAsking) KIND.staleAsking.add(key);
+    thumbUrlCache.delete(key);
+    if (LIB && LIB.aspectCache) LIB.aspectCache.delete(key);
+    cleared = true;
+  }
+  if (cleared) KIND.version += 1;
 }
 // A file main could not read (a drive that was away, a locked file, a failed call) is asked
 // about again when the ticks change, so it does not stay a "photo" until a restart.
@@ -1454,6 +1476,7 @@ async function pumpKindCheck() {
       chunk.forEach((p, i) => {
         const key = normPathKey(p);
         KIND.asking.delete(key);
+        if (KIND.staleAsking && KIND.staleAsking.delete(key)) return;
         const answer = Array.isArray(answers) ? answers[i] : null;
         KIND.moving.set(key, typeof answer === 'boolean' ? answer : null);
       });
@@ -1471,8 +1494,12 @@ function renderLibFilterButton() {
   button.hidden = !applies;
   const popover = $('#libFilterPopover');
   if (!applies && popover && popover.matches(':popover-open')) popover.hidePopover();
+  // LIB-033. The dot means "not your usual set", not "something is hidden": a person whose
+  // usual set is photos only sees no dot while they are on it.
+  const changed = !window.LibraryKind.same(KIND.on, KIND.saved);
   const badge = $('#libFilterCount');
-  if (badge) badge.hidden = !window.LibraryKind.isNarrowed(KIND.on);
+  if (badge) badge.hidden = !changed;
+  renderKindFooter(changed);
   const on = new Set(KIND.on);
   document.querySelectorAll('#libKindOptions input[data-kind]').forEach((input) => {
     input.checked = on.has(input.dataset.kind);
@@ -1488,14 +1515,82 @@ function setKindTick(kind, checked) {
   syncSelectionUI();
   renderLibrary();
 }
+// LIB-033. "Remember" and "Reset". They show only while the ticks differ from the usual
+// set, so a person who never changes anything never sees them. "Remember" holds its
+// "Remembered" for a moment before the row folds away: the fold alone reads as "gone".
+const KIND_SAVED_HOLD_MS = 900;
+let kindSaving = false;
+// The wide button is the pointed-at one. Both hints sit in the markup on top of each other,
+// so the hint is always as tall as the longer one and changing it never moves the popover.
+function setKindActive(act) {
+  const footer = $('#libKindFooter');
+  if (footer) footer.dataset.active = act;
+}
+function renderKindFooter(changed) {
+  const footer = $('#libKindFooter');
+  const open = changed || kindSaving;
+  if (footer) {
+    // Opening starts with "Remember" wide again, as the more likely press.
+    if (open && !footer.classList.contains('open')) setKindActive('save');
+    footer.classList.toggle('open', open);
+    footer.querySelectorAll('button').forEach((b) => { b.tabIndex = open ? 0 : -1; });
+  }
+}
+async function rememberKinds() {
+  if (kindSaving) return;
+  kindSaving = true;
+  const popover = $('#libFilterPopover');
+  popover?.classList.add('lkf-saved');
+  try {
+    config = await window.api.setConfig({ libraryKinds: KIND.on });
+    KIND.saved = window.LibraryKind.normalize(config.libraryKinds);
+    renderLibFilterButton(); // the dot goes at once; the row waits for its tick
+  } catch (err) {
+    console.warn('[LIB-033] remember failed', err);
+    kindSaving = false;
+    popover?.classList.remove('lkf-saved');
+    renderLibFilterButton();
+    return;
+  }
+  await new Promise((resolve) => { setTimeout(resolve, KIND_SAVED_HOLD_MS); });
+  kindSaving = false;
+  renderLibFilterButton();
+  // The class goes once the row has folded, so "Remembered" does not flick back mid-fold.
+  setTimeout(() => popover?.classList.remove('lkf-saved'), 320);
+}
+function resetKinds() {
+  if (kindSaving || window.LibraryKind.same(KIND.on, KIND.saved)) return;
+  KIND.on = KIND.saved.slice();
+  retryUnreadKinds();
+  clearSelection();
+  syncSelectionUI();
+  renderLibrary();
+}
 function initLibraryFilterMenu() {
   const popover = $('#libFilterPopover');
   if (!popover) return;
+  // The window opens on the usual set; nothing a past session changed carries over.
+  KIND.saved = window.LibraryKind.normalize(config && config.libraryKinds);
+  KIND.on = KIND.saved.slice();
   bindAnchoredPopover(popover, () => $('#libFilterToggle'));
   $('#libKindOptions')?.addEventListener('change', (event) => {
     const kind = event.target && event.target.dataset.kind;
     if (kind) setKindTick(kind, event.target.checked);
   });
+  popover.addEventListener('click', (event) => {
+    const act = event.target.closest && event.target.closest('[data-act]');
+    if (act && act.dataset.act === 'save') rememberKinds();
+    else if (act && act.dataset.act === 'reset') resetKinds();
+  });
+  // Whichever button the pointer or focus is on grows; the other shrinks to its icon and
+  // stays so until the pointer reaches it (the owner's sketch, 2026-11-20).
+  const footer = $('#libKindFooter');
+  const point = (event) => {
+    const btn = event.target.closest && event.target.closest('.lkf-btn');
+    if (btn && !kindSaving) setKindActive(btn.dataset.act);
+  };
+  footer?.addEventListener('pointerover', point);
+  footer?.addEventListener('focusin', point);
   renderLibFilterButton();
 }
 let libraryBatchAssignPending = false;
@@ -1638,6 +1733,18 @@ const CLOUD = { cap: null, fetched: false };
 const ONLINE = {
   view: 'search', loaded: false, loading: false, generation: 0, renderEpoch: 0, entries: [],
 };
+const onlineVideoMetadata = window.OnlineVideoMetadata.createCache();
+window.api.onOnlineVideoMetadata?.(applyOnlineVideoMetadata);
+
+function applyOnlineVideoMetadata({ key, facts }) {
+  if (!onlineVideoMetadata.remember(key, facts) || !facts?.durationMs) return;
+  for (const card of document.querySelectorAll('.lib-card[data-video]')) {
+    const entry = card.__galleryItem;
+    if (entry?.kind === 'internet' && window.OnlineVideoMetadata.key(entry.raw) === key) {
+      window.MotionBadge.sync(card, window.MotionBadge.fromVideo(onlineVideoMetadata.forItem(entry.raw)), t);
+    }
+  }
+}
 // ONL-003. Whether reaching the end of the feed may ask for another page — see
 // renderer/auto-load.js for why this is suspicious by design.
 const onlineAutoLoad = window.AutoLoad.createAutoLoader();
@@ -1948,7 +2055,7 @@ function libNarrow(list, itemOf, options) {
 }
 
 function setLibraryTag(tag, action = 'single') {
-  if (LIB.filter === 'online' || inRemovedView() || inDuplicatesView()) return;
+  if (LIB.filter === 'online' || inRemovedView()) return;
   const next = LibrarySearch.changeTags(LIB.tags, tag, action);
   if (LibrarySearch.tagKey(next) === LibrarySearch.tagKey(LIB.tags)) return;
   LIB.tags = next;
@@ -2048,10 +2155,10 @@ function renderLibQueryChips() {
     old.delete(tag);
   });
   old.forEach((button) => button.remove());
-  group.hidden = !LIB.tags.length || inRemovedView() || inDuplicatesView();
+  group.hidden = !LIB.tags.length || inRemovedView();
   group.setAttribute('aria-label', t('library.tags'));
   const clear = $('#libQueryClear');
-  if (clear) clear.hidden = !LIB.q && (!LIB.tags.length || inRemovedView() || inDuplicatesView());
+  if (clear) clear.hidden = !LIB.q && (!LIB.tags.length || inRemovedView());
   const search = $('#libSearch');
   if (search && search.value !== LIB.q) search.value = LIB.q;
 }
@@ -2068,7 +2175,7 @@ function renderLibRailTags() {
   const panel = $('#libTagsPanel');
   if (!box || !section || !empty || !panel) return;
   renderLibQueryChips();
-  const unsupported = LIB.filter === 'online' || inRemovedView() || inDuplicatesView();
+  const unsupported = LIB.filter === 'online' || inRemovedView();
   const search = $('#libSearch');
   const candidates = unsupported ? [] : LibrarySearch.tagCandidates(libQueryItems(), LIB.tags, LIB.q, search?.selectionStart);
   const counts = new Map(candidates.map(({ tag, count }) => [tag, count]));
@@ -2202,6 +2309,8 @@ function renderLibraryCore() {
   const showAddFolder = canAddLocalSources && (LIB.filter === 'all' || LIB.filter === 'folder');
   const addPhotos = $('#libAddPhotos');
   const addFolder = $('#libAddFolder');
+  const recoverCopies = $('#libRecoverCopies');
+  if (recoverCopies) recoverCopies.hidden = LIB.filter !== 'removed';
   if (addPhotos) {
     addPhotos.hidden = !showAddPhotos;
   }
@@ -2257,7 +2366,6 @@ function renderLibraryCore() {
   if (LIB.folderPath) { renderFolderView(tok); return; }
   if (LIB.filter === 'all') { renderAllView(tok); return; }
   if (inRemovedView()) { renderRemovedView(tok); return; }
-  if (inDuplicatesView()) { renderDuplicatesView(tok); return; }
   if (LIB.filter === 'favorite') { renderUnifiedFavorites(tok); return; }
 
   // "Папки" / favorite → plain pool-items grid (folders are entities here)
@@ -2420,8 +2528,7 @@ function renderBreadcrumbs() {
   if (!bar) return;
   // The trash is reached from the settings, not from the rail, so nothing in the rail
   // is highlighted while you are in it. Say where you are and offer the way out.
-  // Identical files (LIB-030) are reached the same way and say so the same way.
-  if (inRemovedView() || inDuplicatesView()) {
+  if (inRemovedView()) {
     bar.hidden = false;
     bar.innerHTML = '';
     const back = document.createElement('button');
@@ -2437,7 +2544,7 @@ function renderBreadcrumbs() {
     bar.appendChild(sep);
     const here = document.createElement('button');
     here.className = 'lib-crumb current';
-    here.textContent = inDuplicatesView() ? t('libraryChecks.duplicatesTitle') : t('library.removedTitle');
+    here.textContent = t('library.removedTitle');
     bar.appendChild(here);
     return;
   }
@@ -2959,48 +3066,106 @@ async function renderRemovedView(tok) {
   renderEntriesLazily(grid, entries, assignedIds(), tok);
 }
 
-// LIB-030. Identical files: every copy of one picture next to the others, the biggest
-// files first. The order IS the view — the copies of one picture have to stay side by
-// side — so the sort menu does not reorder it, and a search keeps or drops a whole group.
-// The cards are the ordinary ones, with the menu they have in "All": what to do with a
-// copy is the user's call, and this first version adds no action of its own.
-async function renderDuplicatesView(tok) {
-  const grid = $('#libGrid');
-  const empty = $('#libEmpty');
-  if (!grid) return;
+// LIB-030 / LIB-034. Identical files live in their own window over the app
+// (renderer/duplicates-window.js), opened from Settings or from the notification. This is
+// its host: main's groups dressed with what the pool knows about each copy, the app's one
+// removal path with its Undo, and a refresh whenever the answer may have changed.
+const DUPLICATES_PREFS = 'znada.duplicatesWindow';
+let duplicatesWindow = null;
+let duplicatesRefresh = null;
+
+function duplicatesDate(value) {
+  const date = new Date(Number(value));
+  if (!Number.isFinite(date.getTime()) || date.getTime() <= 0) return '';
+  try { return new Intl.DateTimeFormat(detailsLocale(), { dateStyle: 'medium' }).format(date); }
+  catch { return ''; }
+}
+
+// Main lists paths; the window also needs what the user did with each copy, because
+// "smart" keeps the copy on the desktop, with a star or with tags.
+async function loadDuplicateGroups() {
   let groups = [];
   try { const res = await window.api.libraryDuplicates(); groups = (res && res.groups) || []; }
   catch { groups = []; }
-  if (tok !== allViewToken || !inDuplicatesView()) return; // stale
   const pooled = config.library || {};
-  const perGroup = groups.map((group) => (group.files || []).map((f) => {
-    const item = pooled[f.id] && pooled[f.id].type === 'image' ? pooled[f.id] : null;
-    return item
-      ? { path: f.path, item, id: item.id }
-      : { path: f.path, item: null, id: f.id, addedAt: f.addedAt, modifiedAt: f.modifiedAt, aspect: f.aspect };
+  const assigned = assignedIds();
+  return groups.map((group) => ({
+    size: Number(group.size) || 0,
+    files: (group.files || []).map((f) => {
+      const item = pooled[f.id] && pooled[f.id].type === 'image' ? pooled[f.id] : null;
+      return {
+        path: f.path,
+        id: item ? item.id : '',
+        addedAt: (item && item.addedAt) || f.addedAt || 0,
+        modifiedAt: f.modifiedAt || 0,
+        aspect: (item && item.aspect) || f.aspect || 0,
+        assigned: !!(item && assigned.has(item.id)),
+        favorite: !!(item && item.favorite),
+        tags: item && Array.isArray(item.tags) ? item.tags.length : 0,
+        own: f.own === true,
+      };
+    }),
   }));
-  const unfiltered = perGroup.reduce((n, list) => n + list.length, 0);
-  // Name search only, like the trash: tags would split a group into what matches and
-  // what does not, and a copy shown without its twin is no longer a copy on screen.
-  const matched = new Set(libNarrow(perGroup.flat(), (en) => en.item, { withTag: false }));
-  const entries = perGroup.filter((list) => list.some((en) => matched.has(en))).flat();
-  if (empty) {
-    empty.hidden = entries.length > 0;
-    if (!entries.length) setLibEmptyText(libEmptyKey('libraryChecks.duplicatesEmpty', unfiltered));
-  }
-  setLibViewHeader(entries.length);
-  renderEntriesLazily(grid, entries, assignedIds(), tok);
 }
 
-function openDuplicatesView() {
-  LIB.filter = 'duplicates';
-  LIB.tags = []; LIB.tagMenu = ''; LIB.availableTags = null;
-  LIB.folderPath = '';
-  LIB.q = '';
-  const search = $('#libSearch');
-  if (search) search.value = '';
-  showPage('library');
+// Extra copies leave through the same door as any removal: one batch, one Undo. Deleting
+// from disk (offered only while the app's delete switch is on) is the same two steps a
+// person takes by hand — out of the library, then from "Removed" into the Recycle Bin —
+// so main's own confirmation and guards apply unchanged.
+async function removeDuplicateCopies(files, mode) {
+  const records = (files || []).map((f) => ({ path: f.path, id: f.id || '', type: 'image' }));
+  if (!records.length) return;
+  let res;
+  try { res = await window.api.libraryRemoveMany(records, { confirm: false }); }
+  catch { res = null; }
+  if (res && res.cancelled) return;
+  if (!res || res.error || !res.affected) { toast(t('library.massDeleteFailed')); return; }
+  config = res.config || config;
+  clearSelection();
+  syncSelectionUI();
   renderLibrary();
+  renderPreviews();
+  renderHome();
+  if (mode === 'disk' && FEATURES.physicalDelete) await deleteForever(records.map((r) => r.path));
+  else toastRemoved(res.affected, res.undo && res.undo.token, res.evicted);
+  await refreshDuplicatesWindow();
+}
+
+function duplicatesWindowApi() {
+  if (duplicatesWindow) return duplicatesWindow;
+  duplicatesWindow = window.DuplicatesWindow.create({
+    document,
+    plan: window.DuplicatesPlan,
+    t,
+    formatSize: formatFileSize,
+    formatDate: duplicatesDate,
+    thumb: (p, w, h) => window.api.thumb(p, w, h),
+    layout: (aspects, width, options) => window.JustifiedLayout.layout(aspects, width, options),
+    loadPrefs: () => JSON.parse(localStorage.getItem(DUPLICATES_PREFS) || 'null'),
+    savePrefs: (prefs) => { try { localStorage.setItem(DUPLICATES_PREFS, JSON.stringify(prefs)); } catch { /* a convenience */ } },
+    diskAvailable: () => FEATURES.physicalDelete,
+    removeCopies: removeDuplicateCopies,
+    onClose: () => { if (duplicatesRefresh) { clearTimeout(duplicatesRefresh); duplicatesRefresh = null; } },
+  });
+  return duplicatesWindow;
+}
+
+async function openDuplicatesView() {
+  const groups = await loadDuplicateGroups();
+  duplicatesWindowApi().open({ groups, checks: libraryChecksSummary });
+}
+
+async function refreshDuplicatesWindow() {
+  if (!duplicatesWindow || !duplicatesWindow.isOpen()) return;
+  const groups = await loadDuplicateGroups();
+  if (duplicatesWindow.isOpen()) duplicatesWindow.update({ groups, checks: libraryChecksSummary });
+}
+
+// A burst of library changes (an Undo restores many records, a pass reports twice) asks
+// main once.
+function refreshDuplicatesWindowSoon() {
+  if (!duplicatesWindow || !duplicatesWindow.isOpen() || duplicatesRefresh) return;
+  duplicatesRefresh = setTimeout(() => { duplicatesRefresh = null; refreshDuplicatesWindow(); }, 150);
 }
 
 // LIB-030. The background check, as the window shows it: a row in Settings that is always
@@ -3019,7 +3184,8 @@ function renderLibraryChecksRow(summary) {
   if (!s.checked) text.textContent = t('libraryChecks.checking');
   else if (s.copies > 0) text.textContent = t('libraryChecks.copiesCount', { n: s.copies });
   else text.textContent = t('libraryChecks.noneFound');
-  open.disabled = !(s.copies > 0);
+  // The window answers "no copies" itself (LIB-034), so it opens whatever was found.
+  open.disabled = false;
 }
 
 // Shown once per new find. The window has a single notification slot (see toastAction),
@@ -3046,9 +3212,9 @@ function applyLibraryChecks(summary, { announce = true } = {}) {
   const before = libraryChecksSummary;
   libraryChecksSummary = summary || null;
   renderLibraryChecksRow(libraryChecksSummary);
-  // A finished pass changes what the open view should list.
-  const finished = before && before.running && summary && !summary.running;
-  if (finished && inDuplicatesView() && !$('#viewLibrary').hidden && !document.hidden) renderLibrary();
+  // A finished pass (or a first answer) changes what the open window lists and says.
+  if (!before || before.running !== (summary && summary.running) || before.copies !== (summary && summary.copies)
+    || before.checked !== (summary && summary.checked)) refreshDuplicatesWindowSoon();
   if (announce) announceDuplicates();
 }
 
@@ -4540,6 +4706,7 @@ async function openCardDetails(subject, record = null) {
   const model = CardDetails.buildDetailsModel(subject, {
     item,
     providerNames: INTERNET.providerNames,
+    videoMetadata: subject?.kind === 'internet' && subject.video ? onlineVideoMetadata.forItem(subject.raw) : null,
   });
   if (!model) return;
   if (model.readsDisk && !model.path) return;
@@ -4607,10 +4774,7 @@ async function openCardDetails(subject, record = null) {
     foot.appendChild(b);
     return b;
   };
-  // What each footer button MEANS, wired here; WHICH of them a card deserves was decided
-  // by the model. An action it did not list is never drawn — a catalogue card has no
-  // page and only a signed link that expires, so it ends up with no footer at all rather
-  // than with buttons leading nowhere.
+  // Wire the link and file actions selected by the model.
   const DETAILS_ACTIONS = {
     openFolder: { failureKey: 'details.revealFailed', run: () => window.api.itemReveal(filePath) },
     copyPath: {
@@ -4635,6 +4799,43 @@ async function openCardDetails(subject, record = null) {
   for (const action of model.actions) {
     if (!DETAILS_ACTIONS[action.id]) continue;
     addAction(t(action.labelKey), DETAILS_ACTIONS[action.id].run, DETAILS_ACTIONS[action.id].failureKey);
+  }
+  const cloudId = CardDetails.cloudContentId(subject);
+  const initialRows = model.rows.slice();
+  const visibleRows = new Set(initialRows.map((row) => row.id));
+  if (cloudId && subject.raw.catalogDetails) {
+    for (const row of CardDetails.cloudFileRows(subject.raw.catalogDetails)) {
+      if (visibleRows.has(row.id)) continue;
+      initialRows.push(row);
+      visibleRows.add(row.id);
+    }
+  }
+  if (cloudId && window.api.cloudCardDetails) {
+    backdrop.dataset.cloudDetails = 'true';
+    const status = document.createElement('span');
+    status.className = 'details-cloud-status';
+    status.setAttribute('role', 'status');
+    const button = addAction(t('details.cloudLoad'), async () => {
+      status.textContent = t('details.cloudLoading');
+      let response;
+      try { response = await window.api.cloudCardDetails(cloudId); } catch { /* a failed IPC can be retried */ }
+      if (!backdrop.isConnected) return;
+      if (!response?.details) {
+        status.textContent = t(response?.error === '404' ? 'details.cloudUnavailable'
+          : response?.error === '401' || response?.error === '403' ? 'details.cloudAccess' : 'details.cloudFailed');
+        return;
+      }
+      const extraRows = CardDetails.cloudRows(response.details, t).filter((row) => !visibleRows.has(row.id));
+      extraRows.forEach(addRow);
+      if (foot.contains(document.activeElement) || document.activeElement === document.body) {
+        close.focus({ preventScroll: true });
+      }
+      button.remove();
+      status.textContent = extraRows.length ? '' : t('details.cloudEmpty');
+      if (extraRows.length) status.remove();
+      foot.hidden = !foot.childElementCount;
+    });
+    foot.appendChild(status);
   }
   // META-001. The sheet is where the user is already looking at the empty author, the
   // missing source and the missing tags, so it is where the button to go and find them
@@ -4695,17 +4896,17 @@ async function openCardDetails(subject, record = null) {
   requestAnimationFrame(() => close.focus({ preventScroll: true }));
 
   // Every row the model asked for, drawn. An online card's rows are complete the moment
-  // the sheet opens — everything in them was already in the card the feed drew. Only a
-  // local card has `pending` rows, because only a local card has a disk to read.
+  // the sheet opens. Only a local card has `pending` rows, because only a local
+  // card has a disk to read.
   const unknown = t('details.unknown');
   const pendingRows = {};
-  for (const row of model.rows) {
+  function addRow(row) {
     const label = t(row.labelKey);
     if (row.kind === 'pending') {
       const node = detailsRow(label, unknown);
       pendingRows[row.fill] = node;
       rows.appendChild(node);
-      continue;
+      return;
     }
     if (row.kind === 'link') {
       const link = document.createElement('button');
@@ -4714,7 +4915,7 @@ async function openCardDetails(subject, record = null) {
       link.textContent = row.value;
       link.addEventListener('click', () => runDetailsAction(link, row.action));
       rows.appendChild(detailsRow(label, '', { node: link, wide: row.wide }));
-      continue;
+      return;
     }
     if (row.kind === 'tags') {
       const chips = document.createElement('div');
@@ -4740,7 +4941,7 @@ async function openCardDetails(subject, record = null) {
         chips.appendChild(more);
       }
       rows.appendChild(detailsRow(label, '', { node: chips, wide: true }));
-      continue;
+      return;
     }
     // META-001. The content rating is SHOWN and nothing more: Znada never hides, filters
     // or reorders a photo because a catalogue put a label on it. It says where the
@@ -4748,6 +4949,7 @@ async function openCardDetails(subject, record = null) {
     let value = '';
     if (row.kind === 'i18n') value = t(row.valueKey);
     else if (row.kind === 'bytes') value = formatFileSize(row.value);
+    else if (row.kind === 'duration') value = window.MotionBadge.formatDuration(row.value);
     else if (row.kind === 'date') value = formatDetailsDate(row.value);
     else if (row.kind === 'motion') value = window.MotionBadge.describe(t, { format: row.format, frames: 0 });
     else value = row.value;
@@ -4756,6 +4958,7 @@ async function openCardDetails(subject, record = null) {
     if (row.id === 'type') pendingRows.type = node;
     rows.appendChild(node);
   }
+  initialRows.forEach(addRow);
 
   if (model.preview) {
     const finishPreview = () => {
@@ -4855,6 +5058,10 @@ function runCardTransfer(action, descriptor) {
 // that the viewer performs the identical action rather than a similar one.
 function runMetadataLookup(id, opts) {
   const options = opts || {};
+  const item = config && config.library ? config.library[id] : null;
+  const visual = typeof options.visual === 'boolean'
+    ? options.visual
+    : !(item && window.MediaKind && window.MediaKind.isVideoPath(item.path));
   return CardMetadata.run({
     bridge: window.api,
     id,
@@ -4862,6 +5069,7 @@ function runMetadataLookup(id, opts) {
     notify: (message) => { if (message) toast(message); },
     onBusy: options.onBusy,
     onApplied: options.onApplied,
+    visual,
   });
 }
 
@@ -5389,6 +5597,20 @@ function initLibrary() {
     config = (res && res.config) || config;
     renderLibrary();
     if (res && res.added > 0) toast(t('toast.folderAdded'));
+  });
+  const recoverCopies = $('#libRecoverCopies');
+  if (recoverCopies) recoverCopies.addEventListener('click', async () => {
+    recoverCopies.disabled = true;
+    try {
+      const res = await window.api.libraryAddImages(true);
+      config = res?.config || config;
+      if (res?.added) renderLibrary();
+      if (res?.error === 'media_root_unavailable') toast(t('library.recoverStorageUnavailable'));
+      else if (res?.error === 'recovery_save_failed') toast(t('library.recoverSaveFailed'));
+      else if (res?.error) toast(t('library.recoverFailed'));
+      else if (res?.added) toast(t('library.recoveredFiles', { n: res.added }));
+    } catch { toast(t('library.recoverFailed')); }
+    finally { recoverCopies.disabled = false; }
   });
 
   // One listener set for the lifetime of the window; renders only update the rows.
@@ -6220,6 +6442,11 @@ function handleCloudSessionChange(state) {
   const previous = CLOUDAUTH.state;
   CLOUDAUTH.state = state;
   CLOUDAUTH.fetched = true;
+  if ($('#detailsBackdrop')?.dataset.cloudDetails
+    && (previous?.signedIn !== state?.signedIn || previous?.user?.id !== state?.user?.id
+      || previous?.user?.explicit_opt_in !== state?.user?.explicit_opt_in)) {
+    closeCardDetails();
+  }
   if (!state?.signedIn || previous?.user?.id !== state.user?.id) {
     CLOUDFAV.ids = new Set();
     CLOUDFAV.fetched = false;
@@ -6561,9 +6788,10 @@ function attachOnlineAddButton(card, kind, item, addFn) {
   undoGlyph.textContent = '−';
   btn.append(glyph, undoGlyph);
 
-  // LIB-031. Asked once per drawn card, in one batch with its neighbours.
-  const video = kind === 'internet' && window.MediaKind.isOnlineVideo(item);
-  if (!video) ONLINE_HAVE.want(kind, item);
+  // LIB-031. Asked once per drawn card, in one batch with its neighbours. Video is asked
+  // like a photo: MEDIA-005 asked for the same question, and both sites send the md5 of a
+  // video too, so nothing here has to tell them apart.
+  ONLINE_HAVE.want(kind, item);
   const sync = (pool) => {
     const state = OnlineAdd.buttonState(pool || (config && config.library) || {}, kind, item, ONLINE_ADDING, ONLINE_HAVE);
     glyph.textContent = state.glyph;
@@ -6615,11 +6843,11 @@ function downloadInternetCard(item, query) {
 }
 
 // LIB-031. Which online cards are photos the user already has as a file, wherever it came
-// from (renderer/online-have.js). The button and the menu read it through
-// OnlineAdd.pooledItem, so such a card looks and acts exactly like a downloaded one.
+// from (renderer/online-have.js). No API bridge answers an explicit "no" for each card:
+// an empty object is a missed reply, and the preview queue would ask again forever.
 const ONLINE_HAVE = OnlineHave.create({
   ask: (cards) => (window.api && typeof window.api.onlineHaveMany === 'function'
-    ? window.api.onlineHaveMany(cards) : Promise.resolve({})),
+    ? window.api.onlineHaveMany(cards) : Promise.resolve(Object.fromEntries((cards || []).filter((card) => card && card.key).map((card) => [card.key, null])))),
   onChange: () => refreshOnlineAddedState(),
 });
 
@@ -7066,7 +7294,8 @@ function buildInternetCard(item) {
   contentBlur.bind(card, { item });
   setInternetCardThumbnail(card, item);
   // Use the Library's chip for both animations and videos.
-  const motion = window.MediaKind.isOnlineVideo(item) ? window.MotionBadge.fromVideo(item) : window.MotionBadge.fromSite(item);
+  const motion = window.MediaKind.isOnlineVideo(item)
+    ? window.MotionBadge.fromVideo(onlineVideoMetadata.forItem(item)) : window.MotionBadge.fromSite(item);
   window.MotionBadge.sync(card, motion, t);
   const label = [(window.CardCaption && window.CardCaption.text(item)), item.category].filter(Boolean).join(' · ');
   card.setAttribute('aria-label', label || t('online.source'));
@@ -7082,16 +7311,20 @@ function buildInternetCard(item) {
 // Page navigation (Home / Settings)
 // ---------------------------------------------------------------------------
 function showPage(name) {
+  const prevPage = activePage;
+  const page = document.querySelector('.page');
+  const welcome = $('#viewWelcome');
+  const leavingWelcome = !!welcome && !welcome.hidden;
+  const transitionSnapshot = (!leavingWelcome && typeof window !== 'undefined' && window.PageTransition)
+    ? window.PageTransition.begin(prevPage, name)
+    : null;
   if (name !== activePage) contentBlur.reset();
   const views = { home: 'viewHome', library: 'viewLibrary', design: 'viewDesign', prefs: 'viewPrefs' };
   const target = views[name] || 'viewHome';
-  const page = document.querySelector('.page');
   // All tabs share one .page scroll container, so remember the outgoing tab's
   // position and restore the incoming one — otherwise switching tabs clamps/loses it.
   // BUG-053: while the welcome screen is open the container holds ITS scroll, not the
   // tab's; enterFirstRun already kept the tab's own position, so leave it alone.
-  const welcome = $('#viewWelcome');
-  const leavingWelcome = !!welcome && !welcome.hidden;
   if (page && !leavingWelcome && Object.prototype.hasOwnProperty.call(pageScroll, activePage)) pageScroll[activePage] = page.scrollTop;
   if (page) {
     page.classList.toggle('library-page', name === 'library');
@@ -7123,9 +7356,13 @@ function showPage(name) {
   } else if (name === 'prefs') {
     renderEventLog();   // journal is cheap to refresh on every visit
     renderMediaFolderRow(); // DATA-006: where Znada's own copies live right now
+    renderTrashSummary(); // LIB-029: fresh count + weight of the trash on every open
   }
 
   if (page) page.scrollTop = pageScroll[name] || 0;
+  if (transitionSnapshot && typeof window !== 'undefined' && window.PageTransition) {
+    window.PageTransition.commit(transitionSnapshot, prevPage, name);
+  }
   syncHomeCountdownTimer(); // уход с Главной гасит отсчёт, возврат — поднимает
   endSwitch({ label: name });
 }
@@ -7152,6 +7389,46 @@ async function renderMediaFolderRow(known = null) {
   // The way back exists only when there is somewhere to come back from.
   const back = $('#btnMediaFolderBack');
   if (back) back.hidden = !(state && state.custom);
+}
+
+// LIB-029 (settings page): what the library trash holds — how many records, and how much
+// the still-existing files behind them weigh. Main walks its OWN config and stats the files
+// in the background (src/library-trash-summary.js); the window only formats the answer, so
+// thousands of records never hold the UI. The row's explanation ("files on disk are not
+// deleted") stays: the trash does not free space by itself, and the summary must not promise it.
+let trashSummaryRevision = 0;
+
+// O(1) change detector for the config-changed refresh. The trash is append-only, and
+// eviction at the cap drops the OLDEST group from the front (boundedTrash in
+// src/library-store.js), so length plus the identity of the first and last record catches
+// every real change — append, restore, undo, eviction — without walking thousands of
+// records on every unrelated config broadcast (theme, schedule, …).
+function trashSignature(trash) {
+  const list = Array.isArray(trash) ? trash : [];
+  const edge = (entry) => {
+    const item = entry && entry.item;
+    if (!item) return '';
+    return `${item.id || ''}:${entry.rev || 0}:${entry.removedAt || 0}`;
+  };
+  return `${list.length}|${edge(list[0])}|${edge(list[list.length - 1])}`;
+}
+
+async function renderTrashSummary() {
+  const row = $('#trashSummary');
+  if (!row) return;
+  const revision = ++trashSummaryRevision;
+  // Counting is visible: the old number must not look current while main re-stats the files.
+  row.textContent = t('library.trashCounting');
+  let summary = null;
+  try { summary = await window.api.libraryTrashSummary(); } catch { summary = null; }
+  // A newer render (page re-opened, trash changed, language switched) owns the row now.
+  if (revision !== trashSummaryRevision) return;
+  if (!summary || !Number.isFinite(summary.count) || !Number.isFinite(summary.bytes)) {
+    // Honest failure, not "0 files": zeros would claim the trash is empty.
+    row.textContent = t('library.trashCountFailed');
+    return;
+  }
+  row.textContent = `${t('library.trashFiles', { n: summary.count })} · ${formatFileSize(summary.bytes)}`;
 }
 
 // Event journal (settings page): recent background failures/recoveries. Entries store
@@ -7191,7 +7468,14 @@ async function renderEventLog() {
       : `⚠ ${base} — ${t('journal.failedNote')}`;
     const sub = document.createElement('div');
     sub.className = 'row-sub';
-    sub.textContent = new Date(en.atMs).toLocaleString();
+    // BUG-056. A bare toLocaleString() formats with the Windows interface language
+    // (`app.getLocale()`), so the date disagreed with the row above it whenever the app
+    // language was not the Windows one. The locale alone is not the whole answer: with no
+    // options CLDR's short numeric pattern renders "24.11.2026, 22:15:00" for uk, ru, de,
+    // pl and tr alike, so passing detailsLocale() would keep the row unreadable next to
+    // its own title. formatDetailsDate ('Подробнее') already asks for dateStyle/timeStyle,
+    // which spells the month out where the language does — the journal uses the same form.
+    sub.textContent = formatDetailsDate(en.atMs);
     text.appendChild(title);
     text.appendChild(sub);
     row.appendChild(text);
@@ -7203,6 +7487,7 @@ async function renderEventLog() {
 // BUG-053: the welcome screen scrolls in the same .page container as the tabs. It opens at
 // the top, the tab it covered keeps its own position, and Home after it starts at the top.
 function enterFirstRun() {
+  if (typeof window !== 'undefined' && window.PageTransition) window.PageTransition.cleanup();
   const page = document.querySelector('.page');
   if (page && Object.prototype.hasOwnProperty.call(pageScroll, activePage)) pageScroll[activePage] = page.scrollTop;
   document.body.classList.add('first-run');
@@ -8309,12 +8594,15 @@ async function init() {
   window.api.onConfig((cfg) => {
     const prevContentSig = libraryContentSig();
     const prevAssignedSig = assignedSig();
+    const prevTrashSig = trashSignature(config.libraryTrash); // LIB-029: did the trash itself change?
     const prevLibrary = config.library || {};
     const prevPoolIds = new Set(Object.keys(config.library || {}));
     config = cfg;
     contentBlur.syncSettings();
     renderConfig();
     renderHome();
+    // A removal, an Undo or a new star changes what the identical-files window shows.
+    refreshDuplicatesWindowSoon();
     // The Online grid's added/remove badges are derived from the pool, so a change made
     // ANYWHERE else has to reach them — most obviously the fullscreen viewer, which can
     // now add and remove too (ONL-008). Rebuilding the feed here would refetch it and
@@ -8335,6 +8623,10 @@ async function init() {
         refreshAssignedHighlights();
       }
     }
+    // LIB-029: the trash row in Settings follows removals/restores/undo made anywhere (the
+    // Undo toast lives on every page). Re-count only when the trash itself changed and the
+    // row is on screen — unrelated broadcasts must not stat thousands of files.
+    if (activePage === 'prefs' && trashSignature(config.libraryTrash) !== prevTrashSig) renderTrashSummary();
     window.api.getWallpaperTheme().then((theme) => {
       currentWallpaperTheme = theme;
       applyThemeToUI(currentTheme);
@@ -8342,7 +8634,8 @@ async function init() {
     });
   });
 
-  window.api.onLiveFoldersChanged(() => {
+  window.api.onLiveFoldersChanged((change) => {
+    invalidateReplacedPaths(change && change.replacedPaths);
     // Home and Library consume their own pending state. Refreshing one view must
     // not make the other stale view look current after a minimize/restore cycle.
     deferredLiveRefresh.markAll();

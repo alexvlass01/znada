@@ -93,16 +93,21 @@ function fakeHost() {
     assert.strictEqual(host.children.length, 0);
   });
 
-  await check('a video card offers no assigning, no clipboard picture and no tag lookup', async () => {
+  await check('a video card offers no assigning and no clipboard picture, but does offer the tag lookup', async () => {
     const ids = (p) => CardActions.actionsFor(CardActions.localSubject({ type: 'image', path: p }))
       .map((a) => a.id);
     const photo = ids('C:\\v\\still.jpg');
     const video = ids('C:\\v\\clip.mp4');
-    for (const id of ['assign', 'copyFile', 'lookupMeta']) {
+    for (const id of ['assign', 'copyFile']) {
       assert.ok(photo.includes(id), `a photo still has ${id}`);
       assert.ok(!video.includes(id), `a video has no ${id}`);
     }
-    for (const id of ['favorite', 'tags', 'details', 'remove']) assert.ok(video.includes(id), `a video keeps ${id}`);
+    // MEDIA-007. Gelbooru and Danbooru hold videos, and a file's md5 names its post as
+    // exactly as it does for a picture. What differs inside the lookup — the size ceiling
+    // and the refusal to compare a frame — is the service's business, not the registry's.
+    for (const id of ['lookupMeta', 'favorite', 'tags', 'details', 'remove']) {
+      assert.ok(video.includes(id), `a video has ${id}`);
+    }
   });
 
   await check('assignment refuses a video before any record exists, and a batch skips it beside a photo', async () => {

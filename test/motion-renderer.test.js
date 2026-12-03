@@ -620,6 +620,120 @@ check('the main window loads motion-hover.js before renderer.js', () => {
   assert.ok(hover > 0 && hover < html.indexOf('<script src="renderer.js"></script>'), 'index.html loads motion-hover.js first');
 });
 
+check('BUG-081: replaced file is re-classified and thumb cache is cleared without re-reading unreplaced files', async () => {
+  const { makeTempDir } = require('./helpers/temp-dir');
+  const LibraryKind = require('../renderer/library-kind.js');
+  const imageMotion = require('../src/image-motion.js');
+  const dir = makeTempDir('znada-bug081-');
+  try {
+    // Minimal valid 1x1 GIF89a: 1 frame (still) vs 2 frames (animated).
+    const stillGif = Buffer.from('47494638396101000100800000000000ffffff21f90400000000002c00000000010001000002024401003b', 'hex');
+    const animGif = Buffer.from(
+      '47494638396101000100800000000000ffffff'
+      + '21f904040a0000002c0000000001000100000202440100'
+      + '21f904040a0000002c00000000010001000002024c01003b',
+      'hex',
+    );
+    const replacedPath = path.join(dir, 'swap.gif');
+    const steadyPath = path.join(dir, 'steady.gif');
+    fs.writeFileSync(replacedPath, stillGif);
+    fs.writeFileSync(steadyPath, stillGif);
+
+    const readCalls = [];
+    const motionOf = imageMotion.createMotionReader({
+      readMotion: async (p, opts) => {
+        readCalls.push(p);
+        return imageMotion.readMotion(p, opts);
+      },
+    });
+    const ipcAsked = [];
+    let holdGate = null;
+    const context = {
+      activePage: 'library',
+      LIB: { aspectCache: new Map() },
+      normPathKey: (p) => (p ? String(p).toLowerCase() : ''),
+      kindFilterActive: () => true,
+      renderLibrary: () => {},
+      window: {
+        LibraryKind,
+        api: {
+          mediaMotionMany: async (chunk) => {
+            ipcAsked.push(...chunk);
+            if (holdGate) await holdGate;
+            return imageMotion.motionOfMany(chunk, motionOf);
+          },
+        },
+      },
+    };
+    vm.createContext(context);
+    const kindStart = rendererSrc.indexOf('const KIND = {');
+    const kindEnd = rendererSrc.indexOf('\nfunction renderLibFilterButton()', kindStart);
+    assert.ok(kindStart >= 0 && kindEnd > kindStart, 'renderer.js KIND block must remain');
+    vm.runInContext([
+      rendererSrc.slice(kindStart, kindEnd),
+      extractLine(rendererSrc, 'const LIB_THUMB_URL_CACHE_MAX =', 'renderer.js'),
+      extractLine(rendererSrc, 'const thumbUrlCache =', 'renderer.js'),
+      extract(rendererSrc, 'function rememberThumbUrl(', 'renderer.js'),
+      'Object.assign(globalThis, { KIND, thumbUrlCache });',
+    ].join('\n'), context);
+
+    const settle = async () => {
+      await flush();
+      while (context.KIND.pumping) await new Promise((r) => { setTimeout(r, 10); });
+    };
+    const entries = [{ path: replacedPath }, { path: steadyPath }];
+    const itemOf = () => null;
+    context.KIND.on = ['gif'];
+    context.scheduleKindCheck(entries, itemOf);
+    await settle();
+    assert.strictEqual(ipcAsked.length, 2, 'initial scan asks both unknown files');
+    assert.strictEqual(readCalls.length, 2, 'initial scan reads both files once');
+    assert.strictEqual(context.entryKind(entries[0], itemOf), 'photo');
+    assert.strictEqual(context.entryKind(entries[1], itemOf), 'photo');
+
+    // Seed thumb/aspect caches as if both cards were painted.
+    context.rememberThumbUrl(context.normPathKey(replacedPath), { url: 'old-1', motion: { animated: false } });
+    context.rememberThumbUrl(context.normPathKey(steadyPath), { url: 'old-2', motion: { animated: false } });
+    context.LIB.aspectCache.set(context.normPathKey(replacedPath), 1.5);
+    context.LIB.aspectCache.set(context.normPathKey(steadyPath), 1.5);
+
+    // Replace swap.gif on disk with an animated GIF (different size + mtime).
+    fs.writeFileSync(replacedPath, animGif);
+    const future = new Date(Date.now() + 5000);
+    fs.utimesSync(replacedPath, future, future);
+
+    ipcAsked.length = 0;
+    readCalls.length = 0;
+    const prevVersion = context.KIND.version;
+    context.invalidateReplacedPaths([replacedPath]);
+    assert.ok(context.KIND.version > prevVersion, 'KIND.version bumps on replacement');
+    assert.strictEqual(context.thumbUrlCache.has(context.normPathKey(replacedPath)), false, 'replaced thumb cache cleared');
+    assert.strictEqual(context.thumbUrlCache.has(context.normPathKey(steadyPath)), true, 'unreplaced thumb cache kept');
+    assert.strictEqual(context.LIB.aspectCache.has(context.normPathKey(replacedPath)), false, 'replaced aspect cache cleared');
+
+    context.scheduleKindCheck(entries, itemOf);
+    await settle();
+    assert.deepStrictEqual(ipcAsked, [replacedPath], 'only the replaced file is re-asked via IPC');
+    assert.deepStrictEqual(readCalls, [replacedPath], 'unreplaced file is never re-read');
+    assert.strictEqual(context.entryKind(entries[0], itemOf), 'gif', 'replaced file is now classified as gif');
+    assert.strictEqual(context.entryKind(entries[1], itemOf), 'photo', 'unreplaced file stays photo');
+
+    // In-flight race: if replaced while a motion request is already in flight, stale answer is discarded.
+    context.KIND.moving.delete(context.normPathKey(replacedPath));
+    let release;
+    holdGate = new Promise((r) => { release = r; });
+    context.scheduleKindCheck([entries[0]], itemOf);
+    context.invalidateReplacedPaths([replacedPath]);
+    release();
+    holdGate = null;
+    await settle();
+    assert.strictEqual(context.KIND.moving.has(context.normPathKey(replacedPath)), false,
+      'stale in-flight answer is discarded when replaced mid-flight');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 (async () => {
   for (const run of queue) await run();
   console.log(`PASS motion-renderer: ${checks} checks`);

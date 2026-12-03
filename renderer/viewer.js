@@ -411,9 +411,11 @@ function currentEntry() {
 // A fit-to-screen image closes on a background click. Interactive controls and the
 // whole Undo notice are not background: clicking its text or padding must not close
 // the viewer while the user is aiming for the action.
+// A menu open over the picture (the cog's settings, "Assign to") is a control surface as a
+// whole: a press on its text, a drawing or its padding must not fall through to the backdrop.
 function blocksViewerClose(target) {
   return !!(target && typeof target.closest === 'function'
-    && target.closest('button, input, .media-video-controls, .video-guard, .media-notice'));
+    && target.closest('button, input, .media-video-controls, .video-guard, .media-notice, .lib-popup'));
 }
 
 function setState(message, hidden = false) {
@@ -899,7 +901,7 @@ function syncCurrentAddAction(entry) {
 function removalNoticeText(evicted) {
   return [
     t('library.removedToast'),
-    evicted > 0 ? t('library.trashEvictedN', { n: evicted }) : '',
+    evicted > 0 ? t('library.trashOlderEntriesN', { n: evicted }) : '',
   ].filter(Boolean).join(' · ');
 }
 
@@ -1139,6 +1141,8 @@ async function openViewerCardMenu(entry, point) {
   try { favorite = await window.viewerApi.favoriteState(descriptor); } catch { favorite = { on: false }; }
   if (currentEntry() !== entry) return;
   const groups = CardActions.menuGroupsFor(subject, { only: VIEWER_ACTIONS });
+  // MEDIA-009. A video playing here gets its one playback setting at the top of the menu.
+  if (VIDEO && isVideoEntry(entry)) groups.unshift([{ id: 'loop', labelKey: 'video.loop' }]);
   if (!groups.length) return;
 
   const transfer = (action) => CardTransfer.run(action, {
@@ -1174,6 +1178,7 @@ async function openViewerCardMenu(entry, point) {
     copyLink: () => transfer('copyLink'),
     openSource: () => transfer('openSource'),
     lookupMeta: () => lookupViewerCardMetadata(entry),
+    loop: () => VIDEO.toggleLoop(),
   };
 
   CardMenu.openMenu({
@@ -1181,7 +1186,8 @@ async function openViewerCardMenu(entry, point) {
     point,
     ariaLabel: t('library.cardActions'),
     root: $('#viewerRoot') || document.body,
-    labelFor: (action) => t(action.id === 'favorite' && favorite.on ? 'library.favoriteRemove' : action.labelKey),
+    labelFor: (action) => t(action.id === 'favorite' && favorite.on ? 'library.favoriteRemove'
+      : action.id === 'loop' && VIDEO.looping() ? 'video.loopOff' : action.labelKey),
     onPick: (action) => { const run = handlers[action.id]; if (run) run(); },
   });
 }
@@ -1238,6 +1244,10 @@ async function lookupViewerCardMetadata(entry) {
     id: made.id,
     t,
     notify: (message) => { if (message) showViewerMessage(message); },
+    // MEDIA-007. A clip is looked up by its own bytes, never by a frame: the service
+    // refuses the picture-comparison stage for video anyway, so asking for it would only
+    // put "looking for similar pictures" on screen for something that is not a picture.
+    visual: !isVideoEntry(entry),
   });
 }
 
@@ -1388,6 +1398,7 @@ async function renderCore() {
     for (const layer of [BG.front, BG.back]) { if (layer) layer.removeAttribute('src'); }
     if ($('#viewerBg')) $('#viewerBg').style.background = '';
     if (!VIDEO) VIDEO = window.ZnadaViewerVideo({ window, document, api: window.viewerApi, t,
+      quality: window.ZnadaViewerVideoQuality ? window.ZnadaViewerVideoQuality({ window, document, t, entry: currentEntry }) : null,
       onFirstFrame(width, height, poster) {
         clearLoadingTimer(); setState('');
         if (poster) updateBackgroundFromSrc(poster);
@@ -1442,6 +1453,7 @@ async function renderCore() {
   }
 
   // 2) Nothing decent cached: show the quick thumbnail, then the sample tier (booru).
+  let previewShown = false; // BUG-082: показанная миниатюра — тоже кадр ЭТОГО фото на сцене
   if (!shown) {
     let preview = '';
     try { preview = await previewSource(entry); } catch {}
@@ -1449,7 +1461,7 @@ async function renderCore() {
     // BUG-039. Предварительный кадр показывается, только если его форма совпадает с
     // формой фотографии. Пропущенный кадр — не ошибка: следом придёт правильный, и
     // «показать нечего» проверяется в самом конце, когда испробованы все источники.
-    const previewShown = preview ? await present(preview, token, entry, true) : false;
+    previewShown = preview ? await present(preview, token, entry, true) : false;
     if (token !== VIEWER.token) return;
     // Обрезанную миниатюру нельзя выдавать за фотографию, но размытым фоном она годится:
     // формы там нет, а экран не остаётся пустым, пока едет кадр правильной формы.
@@ -1476,23 +1488,39 @@ async function renderCore() {
   try { full = await fullSource(entry, ''); } catch {}
   if (token !== VIEWER.token) return;
   const currentSrc = STAGE.front && STAGE.front.getAttribute('src');
-  if (full && full !== currentSrc && await present(full, token, entry)) {
+  // BUG-082. Исход апгрейда важен отдельно: у движущейся картинки сорванный оригинал —
+  // не «открыто», а неподвижный заместитель. Локальный файл, где preview и есть оригинал
+  // (full === currentSrc), не считается сбоем: показывать уже нечего.
+  const fullTried = !!(full && full !== currentSrc);
+  let fullShown = false;
+  if (fullTried) {
+    fullShown = await present(full, token, entry);
     if (token !== VIEWER.token) return;
-    cacheTier(idx, 'full', full);
-    if (renderFullEnd) { renderFullEnd({ status: 'upgraded' }); renderFullEnd = null; } // budget span #14
+    if (fullShown) {
+      cacheTier(idx, 'full', full);
+      if (renderFullEnd) { renderFullEnd({ status: 'upgraded' }); renderFullEnd = null; } // budget span #14
+    }
   }
   if (token !== VIEWER.token) return;
   setHd(false);
-  // Все источники испробованы. Если на сцене так ничего и нет — это настоящая ошибка,
-  // и о ней надо сказать. Раньше об этом сообщал провал показа миниатюры, но теперь
-  // пропуск миниатюры законен, и единственный честный признак — пустая сцена.
-  if (!stageHasImage()) {
+  // Все источники испробованы. Прежде единственным признаком ошибки была пустая сцена,
+  // но при навигации на ней остаётся ПРЕДЫДУЩЕЕ фото и прячет полный сбой нового, а
+  // пилюля «Загрузка изображения…» висит навсегда. Честный признак — за этот показ на
+  // сцену не легло ни одного кадра ТЕКУЩЕГО фото.
+  if (!shown && !previewShown && !fullShown) {
     clearLoadingTimer();
     clearStage();
     // BUG-042. Повтор перезапускает показ того же кадра целиком: источники пробуются
     // заново, включая те, что отказали. Это и есть «попросить ещё раз» руками.
     setLoadError(t('viewer.loadError'), () => { render(); });
     return;
+  }
+  // BUG-082. Оригинал движущейся картинки сорвался, а на сцене только неподвижный
+  // заместитель (sample или миниатюра): назвать сбой и дать тот же ручной повтор.
+  // Кадр остаётся на экране. У неподвижного фото прежняя тишина: его sample и так
+  // выглядит как само фото, нового шума не добавляем.
+  if (fullTried && !fullShown && sampleIsStillStandIn(entry)) {
+    setLoadError(t('viewer.animationLoadFailed'), () => { render(); });
   }
   prefetchNeighbors(idx);
 }

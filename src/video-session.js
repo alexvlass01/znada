@@ -7,7 +7,7 @@ function createVideoSession({ createWorker, importTexture, sendTexture, duplicat
   const sessions = new Set();
   const validGeneration = n => Number.isSafeInteger(n) && n > 0;
   function state(session, data) {
-    if (!disposed && session === active && !session.stopping) sendState({ ...data, generation: session.generation });
+    if (!disposed && session === active && !session.stopping) sendState({ ...data, generation: session.generation }, session.entry);
   }
   function post(session, data) { try { session.worker.postMessage(data); } catch { /* exit/stop races are expected */ } }
   function stop(session) {
@@ -84,7 +84,8 @@ function createVideoSession({ createWorker, importTexture, sendTexture, duplicat
   function request(message) {
     if (disposed || !message || typeof message !== 'object' || typeof message.action !== 'string' || !validGeneration(message.generation)) return { ok: false };
     const keys = { open: ['action', 'generation', 'index'], stop: ['action', 'generation'],
-      pause: ['action', 'generation'], seek: ['action', 'generation', 'value'], volume: ['action', 'generation', 'value'], external: ['action', 'generation'], abort: ['action', 'generation'] };
+      pause: ['action', 'generation'], seek: ['action', 'generation', 'value'], volume: ['action', 'generation', 'value'],
+      loop: ['action', 'generation', 'value'], external: ['action', 'generation'], abort: ['action', 'generation'] };
     const allowed = Object.hasOwn(keys, message.action) ? keys[message.action] : null;
     if (!allowed || Object.keys(message).some(key => !allowed.includes(key))) return { ok: false };
     if (message.action === 'open') {
@@ -103,6 +104,7 @@ function createVideoSession({ createWorker, importTexture, sendTexture, duplicat
     if (active.stopping || active.exited || !active.worker) return { ok: false };
     if (message.action === 'seek' && (!Number.isFinite(message.value) || message.value < 0 || message.value > 864000)) return { ok: false };
     if (message.action === 'volume' && (!Number.isFinite(message.value) || message.value < 0 || message.value > 100)) return { ok: false };
+    if (message.action === 'loop' && message.value !== true && message.value !== false) return { ok: false };
     post(active, { type: 'control', action: message.action, value: message.value }); return { ok: true };
   }
   return {

@@ -127,7 +127,7 @@ console.log('\nLIB-009: вытеснение из корзины доходит 
     const result = { restored: 0, failed: 1 };
     const ctx = { t: fakeT, config: {}, LIB: { filter: 'all' }, shown: null,
       window: { api: { libraryUndoRemove: async () => result } },
-      renderLibrary() {}, renderPreviews() {}, renderHome() {},
+      renderLibrary() {}, renderPreviews() {}, renderHome() {}, refreshDuplicatesWindowSoon() {},
       toast(msg) { ctx.shown = { msg, label: null }; },
       toastAction(msg, label, onAction) { ctx.shown = { msg, label, onAction }; },
     };
@@ -154,7 +154,7 @@ console.log('\nLIB-009: вытеснение из корзины доходит 
       ctx.shown = null;
       ctx.toastRemoved(2, 'token-1', 3);
       assert.ok(ctx.shown, 'тост не показан вовсе');
-      assert.ok(ctx.shown.msg.includes('library.trashEvictedN:3'),
+      assert.ok(ctx.shown.msg.includes('library.trashOlderEntriesN:3'),
         'в тосте нет сообщения о вытеснении: ' + ctx.shown.msg);
       assert.ok(ctx.shown.msg.includes('library.removedToastN:2'),
         'сообщение об удалении потеряно');
@@ -164,7 +164,7 @@ console.log('\nLIB-009: вытеснение из корзины доходит 
       ctx.shown = null;
       ctx.toastRemoved(2, 'token-1', 0);
       assert.ok(ctx.shown, 'тост не показан вовсе');
-      assert.ok(!ctx.shown.msg.includes('trashEvictedN'),
+      assert.ok(!ctx.shown.msg.includes('trashOlderEntriesN'),
         'сообщение о вытеснении показано без причины: ' + ctx.shown.msg);
     });
 
@@ -190,13 +190,13 @@ console.log('\nLIB-009: вытеснение из корзины доходит 
     });
 
     ok('просмотрщик: вытеснение попадает в надпись', () => {
-      assert.ok(ctx.removalNoticeText(4).includes('library.trashEvictedN:4'),
+      assert.ok(ctx.removalNoticeText(4).includes('library.trashOlderEntriesN:4'),
         'просмотрщик удаляет тем же обработчиком, но о вытеснении не говорит');
     });
 
     ok('просмотрщик: без вытеснения надпись прежняя', () => {
       const text = ctx.removalNoticeText(0);
-      assert.ok(!text.includes('trashEvictedN'), 'лишнее сообщение: ' + text);
+      assert.ok(!text.includes('trashOlderEntriesN'), 'лишнее сообщение: ' + text);
       assert.ok(text.includes('library.removedToast'), 'потеряно сообщение об удалении');
     });
   }
@@ -284,10 +284,10 @@ console.log('\nLIB-009: вытеснение из корзины доходит 
           assert.ok(el.classes().includes('media-notice-wrap'),
             'уведомление с вытеснением осталось однострочным — хвост уйдёт под многоточие');
           const text = el.children.find((c) => c.tag === 'span');
-          const warning = v.ctx.t('library.trashEvictedN', { n });
+          const warning = v.ctx.t('library.trashOlderEntriesN', { n });
           assert.ok(text && text.textContent.endsWith(warning),
             'в уведомлении нет полного предупреждения: ' + (text && text.textContent));
-          assert.ok(text.textContent.endsWith(': ' + n), 'число должно стоять в конце: ' + text.textContent);
+          assert.match(warning, new RegExp(`\\b${n}\\b`), 'предупреждение показывает число вытесненных записей');
           const undo = el.children.find((c) => c.tag === 'button');
           assert.ok(undo && undo.classes().includes('media-notice-action'), 'пропала кнопка «Отменить»');
         });

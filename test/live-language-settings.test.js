@@ -78,11 +78,13 @@ const stubs = [
   'applyI18n', 'applyThemeToUI', 'renderCloudAccount', 'buildMonitorMap', 'updateSingleWallRow',
   'renderPreviews', 'renderHome', 'updateShortcutButtons', 'renderUpdate', 'renderSmartPanel',
   'renderAboutVersion', 'closeLibPopup', 'syncSelectionUI',
+  'renderLibraryChecksRow', // LIB-030: refreshTexts re-renders the identical-files row too
 ];
 const ctx = {
   $: (sel) => dom[sel] || null,
   document: { createElement: () => element() },
   t: (key) => DICTS[lang][key] || key,
+  libraryChecksSummary: null, // LIB-030: no answer from main in this harness — the row is left alone
   window: {
     api: {
       eventLogGet: async () => ({ entries: [] }),
@@ -94,6 +96,7 @@ const ctx = {
   toast() {},
   WhatsNewDialog: { close() {} },
   currentTheme: 'light',
+  activePage: 'prefs', // LIB-029: refreshTexts re-renders the trash row only on the settings page
 };
 for (const name of stubs) ctx[name] = () => {};
 vm.createContext(ctx);

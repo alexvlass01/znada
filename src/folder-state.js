@@ -228,6 +228,8 @@ function reconcileFolder(rawState, options = {}) {
   const seen = new Set();
   const images = [];
   const imageByKey = new Map();
+  const replaced = [];
+  const detectReplacements = options.detectReplacements === true;
   let added = 0;
   for (const entry of scanEntries) {
     const filePath = typeof entry === 'string' ? entry : entry && entry.path;
@@ -250,18 +252,42 @@ function reconcileFolder(rawState, options = {}) {
       added++;
       changed = true;
       contentChanged = true;
-    } else if (metadata.relativePath !== rel.relativePath) {
-      // Preserve discovery time for case-only renames on Windows.
-      metadata.relativePath = rel.relativePath;
-      changed = true;
-      contentChanged = true;
-    }
-    // LIB-024. Entries indexed before sizes were stored get theirs from the first scan
-    // that measures them (knownPathKeys leaves them out, so the scan does). Nothing on
-    // screen depends on it, so it is saved without telling the window.
-    if (!metadata.size) {
-      const size = finiteSize(entry && entry.size);
-      if (size) { metadata.size = size; changed = true; }
+    } else {
+      if (metadata.relativePath !== rel.relativePath) {
+        // Preserve discovery time for case-only renames on Windows.
+        metadata.relativePath = rel.relativePath;
+        changed = true;
+        contentChanged = true;
+      }
+      const nextModifiedAt = finiteTime(entry && entry.modifiedAt);
+      const nextSize = finiteSize(entry && entry.size);
+      // BUG-081: when a forced scan measures an already-indexed file, a changed mtime or
+      // size means the file was replaced under the same name. Legacy backfill (0 -> value)
+      // stays quiet per LIB-024.
+      const isReplaced = detectReplacements && (
+        (metadata.modifiedAt > 0 && nextModifiedAt > 0 && nextModifiedAt !== metadata.modifiedAt)
+        || (metadata.size > 0 && nextSize > 0 && nextSize !== metadata.size)
+      );
+      if (isReplaced) {
+        if (nextModifiedAt > 0) metadata.modifiedAt = nextModifiedAt;
+        if (nextSize > 0) metadata.size = nextSize;
+        delete metadata.aspect;
+        changed = true;
+        contentChanged = true;
+        replaced.push(path.resolve(rootPath, rel.relativePath));
+      } else {
+        if (!metadata.modifiedAt && nextModifiedAt) {
+          metadata.modifiedAt = nextModifiedAt;
+          changed = true;
+        }
+        // LIB-024. Entries indexed before sizes were stored get theirs from the first scan
+        // that measures them (knownPathKeys leaves them out, so the scan does). Nothing on
+        // screen depends on it, so it is saved without telling the window.
+        if (!metadata.size && nextSize) {
+          metadata.size = nextSize;
+          changed = true;
+        }
+      }
     }
 
     // A rescan re-confirms the file exists; it does not un-remove it. The user's
@@ -340,7 +366,7 @@ function reconcileFolder(rawState, options = {}) {
     }
   }
 
-  return { state, images, changed, contentChanged, added, removed, moved };
+  return { state, images, changed, contentChanged, added, removed, moved, replaced };
 }
 
 function removeFolder(rawState, folderId) {

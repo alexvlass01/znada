@@ -354,10 +354,10 @@ ok('mixed folder/image views assign gallery indexes independently from grid inde
 ok('aspect refinement writes by virtual grid index',
   renderer.includes('virtual.setAspect(gridIndex, safe, { relayout: false })'));
 // One definition plus one call per local view (All, open folder, pool filters,
-// removed, identical files). A new view must reuse this adapter rather than grow a
-// parallel path.
+// removed). Identical files moved to their own window in LIB-034. A new view must
+// reuse this adapter rather than grow a parallel path.
 ok('every local view enters the shared local adapter',
-  (renderer.match(/renderEntriesLazily\(/g) || []).length === 6);
+  (renderer.match(/renderEntriesLazily\(/g) || []).length === 5);
 ok('the active resize target switches between local and Online grids',
   renderer.includes("return LIB.filter === 'online' ? $('#whGrid') : $('#libGrid');"));
 

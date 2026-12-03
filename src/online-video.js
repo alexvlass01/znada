@@ -66,9 +66,10 @@ async function fetchVideo(item, headers, { signal, range, fetchImpl = fetch } = 
 // mpv gets a single opaque loopback URL. It never receives provider URLs,
 // Referers, redirects or renderer-supplied headers. The decoder may seek by
 // opening another bounded-lifetime request for the same authorized file.
-async function openVideoStream(item, headers, { signal, fetchImpl } = {}) {
+async function openVideoStream(item, headers, { signal, fetchImpl, onFileSize } = {}) {
   const route = '/' + randomBytes(24).toString('hex');
   const pending = new Set();
+  let reportedSize = false;
   const server = http.createServer(async (req, res) => {
     const range = req.headers.range;
     if (req.method !== 'GET' || req.url !== route || req.headers.host !== '127.0.0.1:' + server.address()?.port) {
@@ -92,6 +93,7 @@ async function openVideoStream(item, headers, { signal, fetchImpl } = {}) {
       const { contentLength, contentRange, body } = transfer;
       const forwarded = { 'Content-Type': 'video/' + item.format, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store' };
       if (contentLength !== null) forwarded['Content-Length'] = contentLength;
+      let wholeLength = contentRange === null ? contentLength : null;
       if (range) {
         const requested = /^bytes=(\d+)-(\d*)$/.exec(range);
         const received = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(contentRange || '');
@@ -102,8 +104,18 @@ async function openVideoStream(item, headers, { signal, fetchImpl } = {}) {
           throw new Error('Invalid video range');
         }
         forwarded['Content-Range'] = contentRange;
+        // In a 206 Content-Length is the size of this part. Only the denominator
+        // of an already validated Content-Range describes the whole original.
+        wholeLength = received[3];
       }
       res.writeHead(range ? 206 : 200, forwarded);
+      if (!reportedSize && onFileSize && /^\d+$/.test(wholeLength || '')) {
+        const bytes = Number(wholeLength);
+        if (Number.isSafeInteger(bytes) && bytes > 0) {
+          reportedSize = true;
+          try { onFileSize(bytes); } catch { /* a closing UI must not interrupt playback */ }
+        }
+      }
       await pipeline(body, res, { signal: upstream.signal });
     } catch {
       if (!res.headersSent && !res.destroyed) res.writeHead(502).end();

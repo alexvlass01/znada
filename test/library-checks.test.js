@@ -248,7 +248,8 @@ function setup(opts = {}) {
     ok('a photo is found by its fingerprint', find.byHash(md5Of('one photo')) === a);
     ok('the fingerprint is matched whatever its case', find.byHash(md5Of('one photo').toUpperCase()) === a);
     ok('an unknown fingerprint finds nothing', find.byHash(md5Of('nobody has this')) === '');
-    ok('a video is never offered', find.byHash(md5Of('a video file')) === '' && !t.print.read.includes(v));
+    ok('a video is found by its fingerprint, exactly like a photo',
+      find.byHash(md5Of('a video file')) === v && t.print.read.includes(v));
     ok('a photo is found by its size — told by the folder index or measured by the pass',
       find.bySize(21).includes(b) && find.bySize(Buffer.byteLength('one photo')).includes(a));
 
@@ -392,7 +393,11 @@ function setup(opts = {}) {
         isEnabled: () => true,
         listFiles: () => files.slice(),
         fingerprint: print.fn,
-        cachedFingerprint: async (p) => { looked.push(p); return p === known ? md5Of('a photo hashed long ago') : ''; },
+        cachedFingerprint: async (p) => {
+          looked.push(p);
+          if (p === known) return md5Of('a photo hashed long ago');
+          return p === clip ? md5Of('a video') : '';
+        },
         isBusy: async () => false,
         onHaveChange: () => notices.push(1),
         timers,
@@ -419,7 +424,8 @@ function setup(opts = {}) {
     ok('a photo the cache does not know waits for the pass', t.service.finder().byHash(md5Of('a photo never hashed')) === '');
     ok('its size is known already: a site without a fingerprint can match it',
       t.service.finder().bySize(Buffer.byteLength('a photo never hashed')).includes(fresh));
-    ok('a video is not looked up', !t.looked.includes(clip));
+    ok('a cached video is known too, by the same fingerprint question',
+      t.service.finder().byHash(md5Of('a video')) === clip && t.looked.includes(clip));
     ok('the pass still waits for its minute', [...t.timers.pending.values()].some((e) => e.ms === 60000));
 
     // Without the delay nothing else asks for a notice: this one is recall's own.

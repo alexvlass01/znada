@@ -14,7 +14,8 @@ const path = require('path');
 const crypto = require('crypto');
 const { Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
-const { isDirectChildPath } = require('./path-key');
+const { isDirectChildPath, pathKey } = require('./path-key');
+const { hashFileMd5 } = require('./metadata-hash');
 const mediaRoot = require('./media-root');
 const photoImport = require('./photo-import');
 const mediaFormats = require('./media-type');
@@ -181,8 +182,10 @@ function createManagedFolder({
   // picked for copies is never taken for ours.
   /**
    * @param {string} srcPath
+   * @param {{ reservedPaths?: Set<string> }} [options] For a recovery import, verify
+   * name matches against the bytes and keep paths promised to existing records reserved.
    */
-  async function importWallpaper(srcPath) {
+  async function importWallpaper(srcPath, { reservedPaths } = {}) {
     // DATA-006. mkdir would happily CREATE the chosen folder on a drive that is merely
     // missing its letter today, and the copy would land somewhere the user never picked.
     if (!ready()) throw unavailableError();
@@ -203,16 +206,19 @@ function createManagedFolder({
         next(null, chunk);
       } });
       await pipeline(fs.createReadStream(srcPath), count, output.createWriteStream());
-      const hash = digest.digest('hex').slice(0, photoImport.HASH_LENGTH);
+      const fullHash = digest.digest('hex');
+      const hash = fullHash.slice(0, photoImport.HASH_LENGTH);
       const ext = photoImport.copyExtension(srcPath);
       for (const name of photoImport.existingCopies(await fs.promises.readdir(dir), hash, ext)) {
         const found = path.join(dir, name);
         try {
-          const stats = await fs.promises.stat(found);
-          if (stats.isFile() && stats.size === size) return found;
+          const stats = await (reservedPaths ? fs.promises.lstat(found) : fs.promises.stat(found));
+          if (!stats.isFile() || stats.size !== size) continue;
+          if (!reservedPaths || await hashFileMd5(found) === fullHash) return found;
         } catch {}
       }
       const dest = path.join(dir, photoImport.copyFileName(srcPath, hash));
+      if (reservedPaths?.has(pathKey(dest))) throw new Error('Managed media path belongs to a library record');
       // An existing file of a different size at this name is a collision. Do not
       // overwrite it or hand it back as if it were the user's chosen file.
       await fs.promises.copyFile(staging, dest, fs.constants.COPYFILE_EXCL);

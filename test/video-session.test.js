@@ -119,6 +119,10 @@ async function test(name, body) { await body(); checks++; console.log('  ok ' + 
     assert.equal(h.session.request({ action: 'volume', value: 0, generation: 1 }).ok, true);
     assert.equal(h.session.request({ action: 'pause', generation: 1 }).ok, true);
     assert.deepEqual(h.workers[0].sent.map(m => m.action), ['seek', 'volume', 'pause']);
+    assert.equal(h.session.request({ action: 'loop', value: true, generation: 1 }).ok, true);
+    assert.equal(h.session.request({ action: 'loop', value: false, generation: 1 }).ok, true);
+    for (const value of [1, 0, 'inf', 'no', null]) assert.equal(h.session.request({ action: 'loop', value, generation: 1 }).ok, false, String(value));
+    assert.deepEqual(h.workers[0].sent.filter(m => m.action === 'loop').map(m => m.value), [true, false]);
   });
   await test('rapid opens keep at most two decoders and start only the latest queued request after exit', () => {
     const h = harness(); h.open(1); h.open(2); h.open(3); h.open(4);

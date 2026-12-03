@@ -245,8 +245,16 @@ body {
   will-change: opacity, transform;
 }
 
+/* BUG-089. Слой сообщения о загрузке. Сцена (`z-index: 1`) и её картинки получают
+   `z-index` 1..2 прямо в `crossfadeTo`, видео — 3: без собственного `z-index` у этой
+   пилюли кадр рисовался ПОВЕРХ неё, и «Не удалось загрузить анимацию» с «Повторить»
+   оказывались под неподвижным заместителем (BUG-082 их как раз и оставляет на экране).
+   Пять — выше любого кадра и ниже всего управления окна (`media-hd`/`media-nav` 9,
+   шапка/подвал 10, полноэкранный 11, управление видео 12), поэтому кадр всё ещё
+   закрывает пилюлю «Загрузка изображения…», когда картинка уже показывается. */
 .media-state {
   position: absolute;
+  z-index: 5;
   left: 50%;
   top: 50%;
   transform: translate(-50%, -50%);
@@ -719,8 +727,7 @@ body {
   pointer-events: none;
 }
 
-.video-timeline,
-.video-row { pointer-events: auto; }
+.video-timeline { pointer-events: auto; }
 
 .video-timeline {
   position: relative;
@@ -755,12 +762,42 @@ body {
 .video-seek::-webkit-slider-runnable-track {
   height: 4px;
   border-radius: 3px;
+  /* The downloaded part is .video-buffer underneath (MEDIA-012); the track's own unplayed
+     colour is see-through, so the layer below shows through it. */
   background: linear-gradient(to right,
     #fff var(--x),
-    rgba(255, 255, 255, 0.5) var(--x),
-    rgba(255, 255, 255, 0.5) max(var(--x), var(--hx)),
-    rgba(255, 255, 255, 0.26) max(var(--x), var(--hx)));
+    rgba(255, 255, 255, 0.26) var(--x),
+    rgba(255, 255, 255, 0.26) max(var(--x), var(--hx)),
+    rgba(255, 255, 255, 0.2) max(var(--x), var(--hx)));
   transition: height 120ms ease;
+}
+
+/* ---- MEDIA-012: how much is downloaded ----------------------------------------------------
+   A layer under the timeline's track, as wide as the downloaded share (--b, 0..1, from JS).
+   It sits below the slider, so the played part (opaque white) covers it. */
+.video-buffer {
+  --b: 1;
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: calc(100% * var(--b));
+  height: 4px;
+  transform: translateY(-50%);
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.3);
+  pointer-events: none;
+  transition: height 120ms ease;
+}
+.video-timeline .video-seek { position: relative; }
+.video-timeline:hover .video-buffer { height: 6px; }
+
+/* While the bar grows or the file is not whole yet, its newest part fades into the track
+   instead of ending on a hard line (the owner's pick among five looks). --feather is set
+   from JS on every frame: it narrows to nothing as the bar reaches the end of a fully
+   downloaded file, so the end never looks not downloaded. */
+.video-buffer {
+  --feather: 0px;
+  -webkit-mask-image: linear-gradient(to left, transparent, #000 var(--feather));
 }
 
 .video-seek::-webkit-slider-thumb {
@@ -808,13 +845,60 @@ body {
 
 .video-tip.on { opacity: 1; }
 
+/* MEDIA-009. The row spans the strip so the settings cog can sit at its right end, just
+   left of the viewer's fullscreen button (34px at right 0 of the same strip). That button
+   lies under this row, so the row lets presses through and only its own children take them. */
 .video-row {
-  align-self: flex-start;
+  align-self: stretch;
   height: 38px;
   display: flex;
   align-items: center;
   gap: 4px;
+  padding-right: 42px;
+  pointer-events: none;
 }
+
+.video-row > * { pointer-events: auto; }
+
+.video-gear { margin-left: auto; }
+.video-gear svg { transition: transform 200ms ease; }
+.video-gear[aria-expanded="true"] { background: rgba(255, 255, 255, 0.14); color: #fff; }
+.video-gear[aria-expanded="true"] svg { transform: rotate(30deg); }
+
+/* The settings menu: the viewer's popup look, one row per setting with a switch. */
+.media-viewer .video-settings { min-width: 200px; max-width: 280px; }
+
+.media-viewer .video-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.video-switch {
+  position: relative;
+  flex: none;
+  width: 30px;
+  height: 18px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.22);
+  transition: background 150ms ease;
+}
+
+.video-switch::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 150ms ease;
+}
+
+.video-setting[aria-checked="true"] .video-switch { background: #3584e4; }
+.video-setting[aria-checked="true"] .video-switch::after { transform: translateX(12px); }
 
 .video-btn {
   width: 38px;
@@ -997,4 +1081,60 @@ body {
 @media (max-width: 620px) {
   /* No room for the counter between the time and the fullscreen button. */
   .media-viewer.has-video .media-footer { color: transparent; }
+}
+
+/* ============================================================================
+   MEDIA-010 — the quality of the open video (renderer/viewer-video-quality.js).
+   A dot on the cog and the menu's last row "Quality  1080p ●"; the colour says how sharp the
+   video will look full screen on this monitor: green sharp, orange softer, red blurry.
+   ========================================================================== */
+.media-viewer {
+  --vq-sharp: #57e389;
+  --vq-soft: #ffa348;
+  --vq-blurry: #ff7b63;
+}
+.media-viewer [data-fit="sharp"] { --vq-fit: var(--vq-sharp); }
+.media-viewer [data-fit="soft"] { --vq-fit: var(--vq-soft); }
+.media-viewer [data-fit="blurry"] { --vq-fit: var(--vq-blurry); }
+
+/* On the cog, in the button's corner clear of the gear's teeth. */
+.video-gear { position: relative; }
+.vq-badge {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--vq-fit, rgba(255, 255, 255, 0.4));
+  pointer-events: none;
+}
+
+/* The menu's rows the same height; the quality is a fact, set quietly, the dot carries the colour. */
+.media-viewer .video-settings .video-setting,
+.media-viewer .vq-row { min-height: 44px; }
+.media-viewer .vq-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 11px;
+  font-size: 13px;
+  line-height: 1.25;
+  cursor: default;
+}
+.vq-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: rgba(255, 255, 255, 0.72);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.vq-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--vq-fit, rgba(255, 255, 255, 0.4));
 }

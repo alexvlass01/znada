@@ -207,7 +207,7 @@ const blocksCloseMatch = viewerJs.match(/function blocksViewerClose\([^)]*\) \{[
 assert.ok(blocksCloseMatch, 'viewer close-target boundary is present');
 const blocksViewerClose = vm.runInNewContext(`(${blocksCloseMatch[0]})`);
 const fakeTarget = (matches) => ({ closest: (selector) => {
-  assert.strictEqual(selector, 'button, input, .media-video-controls, .video-guard, .media-notice');
+  assert.strictEqual(selector, 'button, input, .media-video-controls, .video-guard, .media-notice, .lib-popup');
   return matches;
 } });
 assert.strictEqual(blocksViewerClose(fakeTarget({ className: 'media-notice' })), true);
@@ -217,6 +217,8 @@ assert.strictEqual(blocksViewerClose(fakeTarget({ className: 'media-video-contro
 // MEDIA-008: the strip under the player panel. A press that misses a control by a few
 // pixels must not close the viewer.
 assert.strictEqual(blocksViewerClose(fakeTarget({ className: 'video-guard' })), true);
+// MEDIA-010: a press inside an open menu that misses its buttons (text, drawing, padding).
+assert.strictEqual(blocksViewerClose(fakeTarget({ className: 'lib-popup video-settings' })), true);
 assert.strictEqual(blocksViewerClose(fakeTarget(null)), false);
 assert.strictEqual((viewerJs.match(/blocksViewerClose\(e\.target\)/g) || []).length, 2,
   'both pointer boundaries must protect notice clicks from closing the viewer');

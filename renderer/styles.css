@@ -1996,6 +1996,12 @@ html.dark .lib-folder-front { fill: #d99a34; }
   padding: 12px 16px;
   border-top: 1px solid var(--card-border);
 }
+.details-cloud-status {
+  align-self: center;
+  color: var(--text-dim);
+  font-size: 12.5px;
+}
+.details-cloud-status:empty { position: absolute; }
 /* DESIGN-012. «Что нового»: короткие пункты, заголовок пункта жирным, текст под ним. */
 .whats-new-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 12px; }
 .whats-new-list li { display: flex; flex-direction: column; gap: 3px; }
@@ -2425,7 +2431,92 @@ html.dark #libActiveTags .lib-active-tag { color: #99c1f1; }
 /* MEDIA-004: the Library's own "Filters" is the same button, and its menu the same surface. */
 #libFilterToggle { flex: 0 0 auto; }
 #libFilterToggle svg { width: 16px; height: 16px; flex: 0 0 auto; }
-.lib-filter-popover { width: 200px; }
+/* LIB-033. "Remember" / "Reset" under the Library's kinds (owner's choice 2026-11-20: the wide
+   button and the icon, "Remember" a tick, "Reset" an undo arrow). The row folds open only while
+   the ticks differ from the usual set, and folds away again after either press. */
+.lib-filter-popover {
+  width: 220px;
+  --lkf-ease: cubic-bezier(.2, .8, .2, 1);
+  --lkf-ok: #2ec27e;
+}
+html.dark .lib-filter-popover { --lkf-ok: #26a269; }
+.lkf {
+  display: grid; grid-template-rows: 0fr; opacity: 0;
+  transition: grid-template-rows .3s var(--lkf-ease), opacity .2s ease;
+}
+.lkf.open { grid-template-rows: 1fr; opacity: 1; }
+.lkf-inner { min-height: 0; overflow: hidden; }
+.lkf-row {
+  display: flex; align-items: center; gap: 6px;
+  margin-top: 6px; padding: 7px 2px 2px; border-top: 1px solid var(--card-border);
+}
+
+/* The likelier press is wide; the other is an icon. Pointing at the icon makes it the wide one
+   and shrinks the first to its icon, and back. */
+.lkf-btn {
+  position: relative; flex: 0 0 30px; height: 30px; padding: 0;
+  border: 0; border-radius: 8px; overflow: hidden; white-space: nowrap; cursor: pointer;
+  font: inherit; font-size: 13px; font-weight: 600;
+  background: var(--btn-bg); color: var(--text);
+  transition: flex-grow .36s var(--lkf-ease), background .2s ease, color .2s ease, transform .12s ease;
+}
+.lkf-btn:hover { background: var(--btn-bg-hover); }
+.lkf-btn:active { transform: scale(.97); }
+.lkf-btn:focus-visible { outline: 2px solid rgba(var(--accent-rgb), .55); outline-offset: 1px; }
+.lkf-save { background: var(--accent); color: var(--accent-fg); }
+.lkf-save:hover { background: var(--accent-hover); }
+.lkf[data-active="save"] .lkf-save,
+.lkf[data-active="reset"] .lkf-reset { flex-grow: 1; }
+.lkf[data-active="reset"] .lkf-save { background: var(--accent-soft); color: var(--accent); }
+.lkf[data-active="reset"] .lkf-save:hover { background: var(--accent-soft-hover); }
+.lkf-btn > .lkf-ico,
+.lkf-btn > .lkf-label,
+.lkf-btn > .lkf-done {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  transition: opacity .22s ease, transform .36s var(--lkf-ease);
+}
+.lkf-ico { width: 16px; height: 16px; }
+.lkf-btn > .lkf-label { opacity: 0; transform: translate(-50%, -50%) scale(.9); }
+.lkf[data-active="save"] .lkf-save > .lkf-label,
+.lkf[data-active="reset"] .lkf-reset > .lkf-label { opacity: 1; transform: translate(-50%, -50%); }
+.lkf[data-active="save"] .lkf-save > .lkf-ico { opacity: 0; transform: translate(-50%, -50%) scale(.5); }
+.lkf[data-active="reset"] .lkf-reset > .lkf-ico { opacity: 0; transform: translate(-80%, -50%) scale(.5); }
+
+/* The hint: both texts share one grid cell, so it is always as tall as the longer one — one
+   line or two, it never moves the popover when it changes. The outgoing text leaves toward its
+   button's side of the swap, the incoming one arrives from the other. */
+.lkf-hint { display: grid; transition: opacity .2s ease; }
+.lkf-hint-in {
+  display: grid; min-height: 0; overflow: hidden;
+  padding: 0 3px;
+  font-size: 11.5px; line-height: 1.4; color: var(--text-dim);
+}
+.lkf-hint-in > span {
+  grid-area: 1 / 1; opacity: 0; padding-top: 6px; /* inside the clip, so a folded hint is 0px */
+  transition: opacity .2s ease, transform .3s var(--lkf-ease);
+}
+.lkf-hint-in > [data-for="save"] { transform: translateY(-7px); }
+.lkf-hint-in > [data-for="reset"] { transform: translateY(7px); }
+.lkf[data-active="save"] .lkf-hint-in > [data-for="save"],
+.lkf[data-active="reset"] .lkf-hint-in > [data-for="reset"] { opacity: 1; transform: none; transition-delay: .06s; }
+.lkf-saved .lkf-hint { opacity: 0; }
+
+/* After "Remember": the button turns green and draws a tick before the row folds away. */
+.lkf-done { display: none; align-items: center; gap: 6px; }
+.lkf-done svg { width: 16px; height: 16px; flex: 0 0 auto; }
+.lkf-done-path { stroke-dasharray: 14; stroke-dashoffset: 14; }
+.lkf-saved .lkf-save, .lkf-saved .lkf-save:hover { background: var(--lkf-ok); color: #fff; }
+.lkf-saved .lkf-save > .lkf-label, .lkf-saved .lkf-save > .lkf-ico { display: none; }
+.lkf-saved .lkf-save .lkf-done { display: inline-flex; animation: lkf-pop .32s var(--lkf-ease); }
+.lkf-saved .lkf-done-path { animation: lkf-draw .38s .06s var(--lkf-ease) forwards; }
+.lkf-saved .lkf-reset { opacity: .45; pointer-events: none; }
+@keyframes lkf-draw { to { stroke-dashoffset: 0; } }
+@keyframes lkf-pop { from { opacity: 0; scale: .8; } to { opacity: 1; scale: 1; } }
+
+@media (prefers-reduced-motion: reduce) {
+  .lkf, .lkf * { transition: none !important; animation: none !important; }
+  .lkf-done-path { stroke-dashoffset: 0; }
+}
 .online-filter-count {
   min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
   background: var(--accent); color: var(--accent-fg);

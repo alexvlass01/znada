@@ -57,7 +57,7 @@ async function setup(dir) {
   const inFolder = put(path.join(root, 'saved-from-browser.jpg'), 'a picture saved from a browser');
   const wide = put(path.join(root, 'sub', 'wallpaper.png'), png(2560, 1440, 4000));
   const own = put(path.join(dir, 'wallpapers', 'own.jpg'), 'a photo added on its own');
-  const video = put(path.join(root, 'clip.mp4'), 'a video, never offered');
+  const video = put(path.join(root, 'clip.mp4'), 'a video the user saved from a browser earlier');
   const folderId = library.idFor(root);
   const ownId = library.idFor(own);
   H.writeJson(path.join(dir, 'config.json'), { autoSwitch: false, monitors: {} });
@@ -101,7 +101,8 @@ const tick = () => new Promise((r) => { setTimeout(r, 20); });
       { key: 'wallhaven', fileSize: fs.statSync(wide).size, width: 2560, height: 1440 },
       { key: 'other', md5: md5('nobody has this') },
       { key: 'turned', fileSize: fs.statSync(wide).size, width: 1440, height: 2560 },
-      { key: 'video', md5: md5('a video, never offered') },
+      { key: 'video', md5: md5('a video the user saved from a browser earlier') },
+      { key: 'videoOther', md5: md5('a video nobody has') },
     ]);
     assert.ok(out.gelbooru && pathKey(out.gelbooru.path) === pathKey(inFolder) && out.gelbooru.id === '',
       'a file in a watched folder, found by its fingerprint, with no record yet');
@@ -111,7 +112,9 @@ const tick = () => new Promise((r) => { setTimeout(r, 20); });
       'a site without a fingerprint: the same size and resolution');
     assert.strictEqual(out.other, null, 'a picture nobody has');
     assert.strictEqual(out.turned, null, 'the same size, the resolution turned round');
-    assert.strictEqual(out.video, null, 'a video is not offered');
+    assert.ok(out.video && pathKey(out.video.path) === pathKey(video) && out.video.id === '',
+      'a video the user already has is offered like a photo — from the same pass, by the same fingerprint');
+    assert.strictEqual(out.videoOther, null, 'a video nobody has');
 
     assert.deepStrictEqual(requests, [], 'nothing went over the network');
     assert.strictEqual(stamp([inFolder, wide, own, video]), before, 'no file changed');

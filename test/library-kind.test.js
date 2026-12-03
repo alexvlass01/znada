@@ -4,6 +4,7 @@
 const assert = require('assert');
 const LibraryKind = require('../renderer/library-kind');
 const imageMotion = require('../src/image-motion');
+const { LIBRARY_KINDS } = require('../src/config');
 
 let checks = 0;
 function check(name, fn) {
@@ -61,6 +62,21 @@ check('main is asked only when photo and GIF are ticked differently', () => {
   assert.strictEqual(LibraryKind.needsMotion(['video']), false);
   assert.strictEqual(LibraryKind.needsMotion(['photo', 'video']), true);
   assert.strictEqual(LibraryKind.needsMotion(['gif']), true);
+});
+
+check('LIB-033: two choices are the same when they let the same kinds through', () => {
+  assert.strictEqual(LibraryKind.same(['video', 'photo'], ['photo', 'video']), true);
+  assert.strictEqual(LibraryKind.same(ALL, []), true, 'nothing ticked is everything');
+  assert.strictEqual(LibraryKind.same(['photo'], ['photo', 'gif']), false);
+  assert.strictEqual(LibraryKind.same(ALL, ['photo', 'video']), false);
+});
+
+check('LIB-033: replacing Video with GIF changes the set even with Photo still selected', () => {
+  assert.strictEqual(LibraryKind.same(['photo', 'gif'], ['photo', 'video']), false);
+});
+
+check('LIB-033: renderer and config use the same kinds in the same order', () => {
+  assert.deepStrictEqual(LibraryKind.KINDS, LIBRARY_KINDS);
 });
 
 console.log(`PASS library-kind: ${checks} checks`);

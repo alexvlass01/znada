@@ -23,12 +23,16 @@
 // on (`isEnabled`) or how the window hears about it (`onChange`).
 //
 // LIB-031. The second consumer: "this Online card is a file you already have". For that
-// the pass fingerprints EVERY photo, not only the ones that share a size, and keeps in
-// memory which fingerprint and size belong to which file (`finder()`). It has no switch
-// of its own (owner, 2026-11-08), so the pass now runs whatever the identical-files switch
-// says; that switch only decides whether identical files are looked for and announced.
+// the pass fingerprints EVERY file the Library shows, not only the ones that share a size,
+// and keeps in memory which fingerprint and size belong to which file (`finder()`). It has
+// no switch of its own (owner, 2026-11-08), so the pass now runs whatever the
+// identical-files switch says; that switch only decides whether identical files are looked
+// for and announced.
 // Order: files that share a size first (the identical-files answer is ready as soon as
-// before), then every other photo. Videos are read only as identical-file candidates.
+// before), then every other file. Video is here too (MEDIA-005): both booru send a video's
+// md5, so a clip the user already has is recognised by exactly the same code as a photo.
+// It is read last — the sort below is by size — and one above 256 MiB is refused by
+// metadata-lookup-service's ceiling without being read at all (BUG-085).
 
 const fs = require('fs');
 const path = require('path');
@@ -99,6 +103,7 @@ function save(file, state, logger = console) {
  *   isEnabled: () => boolean,
  *   listFiles: () => Array<{ path: string, size?: number, video?: boolean, watched?: boolean }>,
  *   fingerprint: (path: string) => Promise<{ value?: string, cached?: boolean, error?: string }>,
+ *   fingerprintDuplicate?: (path: string) => Promise<{ value?: string, cached?: boolean, error?: string }>,
  *   cachedFingerprint?: (path: string) => Promise<string>,
  *   isBusy: () => Promise<boolean> | boolean,
  *   onChange?: (summary: any) => void,
@@ -112,7 +117,7 @@ function save(file, state, logger = console) {
  */
 function createLibraryChecks(deps) {
   const {
-    configPath, isEnabled, listFiles, fingerprint, isBusy,
+    configPath, isEnabled, listFiles, fingerprint, fingerprintDuplicate = fingerprint, isBusy,
     cachedFingerprint = null,
     onChange = () => {},
     onHaveChange = null,
@@ -329,7 +334,7 @@ function createLibraryChecks(deps) {
     const live = () => gen === generation;
     try {
       if (await busyNow()) return;
-      const sized = (await withSizes(inventory())).filter((f) => !f.video);
+      const sized = await withSizes(inventory());
       let learned = false;
       for (let i = 0; i < sized.length && live(); i += STAT_CONCURRENCY) {
         await Promise.all(sized.slice(i, i + STAT_CONCURRENCY).map(async (f) => {
@@ -375,7 +380,7 @@ function createLibraryChecks(deps) {
           if (await busyNow()) { busy = true; return false; }
         }
         let print = null;
-        try { print = await fingerprint(item.path); } catch (err) { logger.error('library checks: отпечаток:', err); }
+        try { print = await (entries ? fingerprintDuplicate : fingerprint)(item.path); } catch (err) { logger.error('library checks: отпечаток:', err); }
         const hash = print && typeof print.value === 'string' ? print.value : '';
         if (hash) {
           if (entries) entries.push({ ...item, hash });
@@ -414,13 +419,14 @@ function createLibraryChecks(deps) {
         notify();
       }
 
-      // LIB-031. Every photo, so an Online card can recognise any file the user has. A file
-      // read a moment ago is in the fingerprint cache and costs a stat. Smaller files
-      // first: more of the library is covered sooner on the first, long read.
+      // LIB-031. Every file the Library shows — photos and video alike — so an Online card
+      // can recognise any file the user has. A file read a moment ago is in the fingerprint
+      // cache and costs a stat. Smaller files first: more of the library is covered sooner
+      // on the first, long read, and a video is the largest file in most libraries.
       const seen = new Set();
       const rest = [];
       for (const f of sized) {
-        if (f.video || seen.has(f.key)) continue;
+        if (seen.has(f.key)) continue;
         seen.add(f.key);
         rest.push(f);
       }
@@ -443,12 +449,12 @@ function createLibraryChecks(deps) {
   }
 
   // LIB-031. What the library holds right now, by fingerprint and by size. Built once per
-  // question from the current file list, so a photo removed a moment ago is not offered
+  // question from the current file list, so a file removed a moment ago is not offered
   // even before the next pass, and the path given is the one the library shows.
   function finder() {
     const present = new Map();
     for (const f of inventory()) {
-      if (!f || typeof f.path !== 'string' || !f.path || f.video === true) continue;
+      if (!f || typeof f.path !== 'string' || !f.path) continue;
       const key = pathKey(f.path);
       if (!present.has(key)) present.set(key, f);
     }

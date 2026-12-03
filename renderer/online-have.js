@@ -5,6 +5,10 @@
 // Main knows the answer (src/online-have.js, from the shared library pass); this keeps the
 // answers for the cards the window has drawn, asks for new cards in one batch rather than
 // one call per card, and asks again for all of them when main says the library changed.
+// A rejected batch, and a key the reply does not mention, are asked again: the first
+// answer can fail before the library pass is ready, and that must not leave a card as "+"
+// for good (BUG-072). An explicit null is "no" and is not asked again. A reply sent
+// before the library changed is ignored, so it cannot replace the newer answer.
 // It decides nothing about the button: OnlineAdd.pooledItem reads `lookup` and the card is
 // drawn exactly as a photo downloaded through Znada would be.
 //
@@ -69,6 +73,17 @@
       timer = timers.setTimeout(() => { timer = null; void flush(); }, WAIT_MS);
     }
 
+    // Put keys back on the next batch. A key the window has since forgotten is dropped.
+    function requeue(keys) {
+      let added = false;
+      for (const key of keys) {
+        if (!key || !questions.has(key)) continue;
+        if (!waiting.has(key)) added = true;
+        waiting.add(key);
+      }
+      if (added) schedule();
+    }
+
     async function flush() {
       if (typeof ask !== 'function') { waiting.clear(); return; }
       const keys = Array.from(waiting);
@@ -79,12 +94,25 @@
         const chunk = keys.slice(i, i + BATCH).map((key) => questions.get(key)).filter(Boolean);
         if (!chunk.length) continue;
         let reply = null;
-        try { reply = await ask(chunk); } catch { reply = null; }
-        // An answer to a question asked before the library changed is already stale: the
-        // re-ask that followed the change carries the current one.
-        if (gen !== generation || !reply || typeof reply !== 'object') continue;
+        let failed = false;
+        try { reply = await ask(chunk); } catch { failed = true; }
+        // The library changed while this batch was out. refresh() already queued a
+        // newer ask; applying this reply, or retrying it, would race that ask and a
+        // late "no" could wipe a checkmark that just appeared.
+        if (gen !== generation) continue;
+        if (failed || !reply || typeof reply !== 'object') {
+          requeue(chunk.map((q) => q.key));
+          continue;
+        }
+        const missed = [];
         for (const q of chunk) {
           if (!questions.has(q.key)) continue;
+          // Absent means main did not answer (the finder failed and returned nothing,
+          // or the reply was cut short). That is not "the user does not have it".
+          if (!Object.prototype.hasOwnProperty.call(reply, q.key)) {
+            missed.push(q.key);
+            continue;
+          }
           const raw = reply[q.key];
           const next = raw && typeof raw.path === 'string' && raw.path
             ? { path: raw.path, id: typeof raw.id === 'string' ? raw.id : '' }
@@ -93,6 +121,7 @@
           if (!same(before, next)) changed = true;
           answers.set(q.key, next);
         }
+        requeue(missed);
       }
       if (changed) {
         try { onChange(); } catch {}

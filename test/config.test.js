@@ -179,6 +179,15 @@ ok('migration is idempotent (no drift on the next update)',
   ru2.slideshow.intervalMin === 120 && ru2.slideshow.order === 'shuffle' && ru2.triggers.stealth.enabled === true
   && Object.keys(ru2.library).length === 2 && ru2.slideshowIndex['DISPLAY#A'].light === 3);
 
+// LIB-033. The remembered Library kinds: a stored list keeps only known kinds in the fixed
+// order; nothing usable left means everything, never an empty Library.
+fs.writeFileSync(p('kinds_bad.json'), JSON.stringify({ libraryKinds: ['audio'] }));
+ok('libraryKinds with nothing known → all three', JSON.stringify(C.load(p('kinds_bad.json')).libraryKinds) === '["photo","gif","video"]');
+fs.writeFileSync(p('kinds_ok.json'), JSON.stringify({ libraryKinds: ['video', 'x', 'photo'] }));
+ok('libraryKinds keeps the known kinds in the fixed order', JSON.stringify(C.load(p('kinds_ok.json')).libraryKinds) === '["photo","video"]');
+fs.writeFileSync(p('kinds_none.json'), JSON.stringify({}));
+ok('a profile from before LIB-033 starts with everything', JSON.stringify(C.load(p('kinds_none.json')).libraryKinds) === '["photo","gif","video"]');
+
 // themeOverride / librarySort: invalid values collapse to safe defaults, valid pass through
 fs.writeFileSync(p('override_bad.json'), JSON.stringify({ themeOverride: 'banana', _lastAutoTheme: 42, librarySort: 'nope' }));
 const loadedBadOverride = C.load(p('override_bad.json'));

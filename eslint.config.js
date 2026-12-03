@@ -73,6 +73,7 @@ const DUAL_MODE_FILES = [
   'src/gallery-payload.js',
   'src/size-filter.js',
   'src/whats-new.js',
+  'src/duplicates-plan.js',
   'renderer/*.js',
 ];
 
@@ -83,7 +84,7 @@ const RENDERER_SHARED = [
   'TagSuggest', 'LibrarySearch',
   'LibraryRemovalDialog', 'UndoDeadline',
   'AssignRows', 'AutoLoad', 'CardActions', 'CardCaption', 'CardDetails', 'CardInteraction', 'CardMenu', 'CardMetadata', 'ViewScroll',
-  'CardTransfer', 'DeferredRefresh', 'JustifiedLayout', 'MediaFolder', 'NextChange', 'OnlineAdd', 'OnlineHave',
+  'CardTransfer', 'DeferredRefresh', 'DuplicatesPlan', 'DuplicatesWindow', 'JustifiedLayout', 'MediaFolder', 'NextChange', 'OnlineAdd', 'OnlineHave',
   'OnlineBrowse', 'OnlineFound', 'OnlineSources','OnlineQuickFilters', 'OnlineIdentity', 'ResizeAnchor', 'SizeFilter', 'SelectPopup', 'UnifiedGrid', 'VirtualGridDom',
   'VirtualWindow', 'WhatsNew', 'WhatsNewDialog', 'ZnadaGalleryPayload', 'ZnadaHotkey', 'ZnadaMediaProxy', 'ZnadaPathKey', 'ZnadaPlural', 'ZnadaViewerPrefetch',
 ].reduce((all, name) => Object.assign(all, { [name]: 'readonly' }), {});

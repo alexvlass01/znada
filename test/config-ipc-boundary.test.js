@@ -268,6 +268,23 @@ function settingKeysUsedByRenderer() {
     assert.deepStrictEqual(onDisk.onlineQuickFilters, []);
   });
 
+  // LIB-033. The Library's remembered kinds: stored in the fixed order, and anything the
+  // window could never send — empty, unknown, repeated, not a list — is refused whole.
+  await test('the remembered Library kinds are stored, and a list the window cannot make is refused', async (dir) => {
+    seedProfile(dir);
+    const m = H.loadMain(dir);
+    m.__test.loadConfig();
+    assert.deepStrictEqual(m.__test.getConfig().libraryKinds, ['photo', 'gif', 'video'], 'everything until remembered');
+    await m.invoke('set-config', { libraryKinds: ['video', 'photo'] });
+    assert.deepStrictEqual(m.__test.getConfig().libraryKinds, ['photo', 'video'], 'stored in the fixed order');
+    const onDisk = JSON.parse(fs.readFileSync(cfgFile(dir), 'utf8'));
+    assert.deepStrictEqual(onDisk.libraryKinds, ['photo', 'video']);
+    for (const bad of [[], ['audio'], ['photo', 'photo'], 'photo', null]) {
+      await assert.rejects(() => m.invoke('set-config', { libraryKinds: bad }), REJECTED, `${JSON.stringify(bad)} was accepted`);
+    }
+    assert.deepStrictEqual(m.__test.getConfig().libraryKinds, ['photo', 'video'], 'a refused list changed nothing');
+  });
+
   await test('wallpaperSchedule keeps its normalisation and its autoSwitch mirror', async (dir) => {
     seedProfile(dir);
     const m = H.loadMain(dir);

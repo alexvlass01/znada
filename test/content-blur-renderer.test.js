@@ -106,7 +106,7 @@ async function clicks(host, preview = host) {
     libRenderKey: () => 'cached', lastLibRenderKey: 'cached',
     renderHome: () => { rendered = navCard.dataset.contentBlurred; },
     renderLibrary: no, scheduleAllLibraryLayouts: no, renderPreviews: no, layoutMonitors: no,
-    renderEventLog: no, renderMediaFolderRow: no, syncHomeCountdownTimer: no,
+    renderEventLog: no, renderMediaFolderRow: no, renderTrashSummary: no, syncHomeCountdownTimer: no,
     closeLibPopup: no, clearSelection: no, syncSelectionUI: no,
     exitFolderState: () => { nav.LIB.folderPath = null; },
   };

@@ -9,8 +9,8 @@
 //   * it pages by an opaque CURSOR, not by a page number;
 //   * it is reached with the account SESSION, which comes and goes while the app runs —
 //     unlike a key in a file, which is loaded once and kept;
-//   * its browse card carries no file format, because the format is only known once you
-//     ask for the picture itself;
+//   * it trusts the server's media filter. The details sheet can still show original
+//     size and format already carried by the browse response;
 //   * it has no permanent page to open and no lasting file URL — a fresh signed link is
 //     minted at the moment somebody actually wants the file.
 //
@@ -54,7 +54,7 @@ function mapItem(entry) {
     resolution: width > 0 && height > 0 ? `${width}x${height}` : '',
     width,
     height,
-    // Not stated, and declared as not stated — see `cardFormat` below.
+    // Leave the shared card format unset; the catalogue vouches for its own media.
     format: '',
     purity: entry.rating === 'explicit' ? 'nsfw' : (entry.rating === 'suggestive' ? 'sketchy' : 'sfw'),
     category: 'znada',
@@ -65,7 +65,10 @@ function mapItem(entry) {
 
 function parseCatalog(page) {
   const data = page && typeof page === 'object' ? page : {};
-  const items = (Array.isArray(data.items) ? data.items : []).map(mapItem).filter(Boolean);
+  const items = (Array.isArray(data.items) ? data.items : []).flatMap((entry) => {
+    const item = mapItem(entry);
+    return item ? [{ ...item, catalogDetails: { fileSize: entry.bytes, format: entry.format } }] : [];
+  });
   const next = typeof data.next_cursor === 'string' && data.next_cursor ? data.next_cursor : null;
   return {
     items,
@@ -104,8 +107,8 @@ const PROVIDER = Object.freeze({
     topIsAllTime: false,
     fingerprints: Object.freeze([]),
     tagSuggest: false,
-    // ONL-015. A browse card genuinely does not carry a format, so this site vouches for
-    // its own content instead of being judged on something it never said.
+    // ONL-015. The site vouches for its own media. The original format shown in
+    // Details is not used for client-side capability filtering.
     cardFormat: false,
     // LIB-014 stage 3. The catalogue takes ONE tag: a single `tag` parameter, matched
     // exactly on the server (read from both sides' code, 2026-10-02). With more the site
@@ -156,15 +159,69 @@ async function search(params, ctx) {
   return parseCatalog(res.data);
 }
 
-async function lookup(id, ctx) {
-  const session = ctx.credentials;
+async function readContent(id, session) {
   if (!session?.client) return { error: 'unavailable' };
   const res = await session.client.getContent(id, { token: session.token || undefined });
   if (session.isCurrent && !session.isCurrent()) return { error: 'session_changed' };
-  if (!res.ok) { session.onAuthError?.(res); return { error: String(res.status || res.error?.code || 'network') }; }
-  const item = mapItem({ ...res.data, thumb_url: res.data.preview_url });
-  if (item) { item.tags = Array.isArray(res.data.tags) ? res.data.tags : []; item.format = res.data.format || ''; }
-  return item && item.id === id ? { item } : { error: '404' };
+  if (!res.ok) {
+    session.onAuthError?.(res);
+    return { error: String(res.status || res.error?.code || 'network'), status: res.error?.status };
+  }
+  return res.data?.id && res.data.id === id ? { content: res.data } : { error: '404' };
 }
 
-module.exports = { PROVIDER, search, lookup, searchTerms, mapItem, parseCatalog, ratingFor };
+async function lookup(id, ctx) {
+  const result = await readContent(id, ctx.credentials);
+  if (result.error) return { error: result.error };
+  const content = result.content;
+  const item = mapItem({ ...content, thumb_url: content.preview_url });
+  item.tags = Array.isArray(content.tags) ? content.tags : [];
+  item.format = content.format || '';
+  return { item };
+}
+
+// CLOUD-001. Details are read only on request. The main process keeps a short-lived
+// memo of the metadata, with no signed URLs, keyed to the current client and session.
+function createDetailsLookup(getSession, now = Date.now) {
+  let scope;
+  return async (id) => {
+    // The ID is one path segment. Even URL encoding leaves "." and ".." intact.
+    if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(id)) return { error: 'invalid_request' };
+    const session = getSession();
+    if (!session?.client) {
+      scope = null;
+      return { error: 'unavailable' };
+    }
+    if (!scope || scope.session.client !== session.client || !scope.session.isCurrent()
+      || scope.session.explicitAllowed !== session.explicitAllowed) {
+      scope = { session, cached: new Map(), pending: new Map() };
+    }
+    const requestScope = scope;
+    const { cached, pending } = requestScope;
+    const cachedEntry = cached.get(id);
+    if (cachedEntry && cachedEntry.expiresAt > now()) return cachedEntry.result;
+    cached.delete(id);
+    if (pending.has(id)) return pending.get(id);
+
+    const task = readContent(id, session).then((result) => {
+      if (result.error) {
+        const { status } = result;
+        return { error: status === 401 || status === 403 || status === 404 ? String(status) : result.error };
+      }
+      const current = getSession();
+      if (scope !== requestScope || current?.client !== session.client
+        || current.explicitAllowed !== session.explicitAllowed || !session.isCurrent()) {
+        return { error: 'session_changed' };
+      }
+      const { bytes, format, tags, warnings } = result.content;
+      const response = { details: { fileSize: bytes, format, tags, warnings } };
+      cached.set(id, { expiresAt: now() + 60_000, result: response });
+      if (cached.size > 64) cached.delete(cached.keys().next().value);
+      return response;
+    }).finally(() => pending.delete(id));
+    pending.set(id, task);
+    return task;
+  };
+}
+
+module.exports = { PROVIDER, search, lookup, createDetailsLookup, searchTerms, mapItem, parseCatalog, ratingFor };
