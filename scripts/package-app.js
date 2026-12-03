@@ -222,6 +222,16 @@ function assertSanitizedOfficialRoot(root) {
   for (const name of PROVIDER_FILES) readAndValidateProviderFile(root, name);
 }
 
+// REL-192. Znada 1.9.1 was published from this ordinary build while the keys lay next to it:
+// they were dropped silently and Gelbooru stopped working for everyone who updated. Outside
+// the private checkout, keys in the root mean a release is being built.
+function assertKeysAreNotDropped(root) {
+  if (fs.existsSync(path.join(root, 'plans'))) return;
+  const present = PROVIDER_FILES.filter((name) => fs.existsSync(path.join(root, name)));
+  invariant(present.length === 0,
+    `${present[0]} is here, but an ordinary build leaves it out. For a release run "npm run installer:official"; for a keyless build remove the key files.`);
+}
+
 function resolveMode(argv = process.argv.slice(2), env = process.env, root = ROOT) {
   const unknown = argv.filter((arg) => arg !== '--official');
   invariant(unknown.length === 0, `Unknown package option: ${unknown[0]}`);
@@ -230,6 +240,7 @@ function resolveMode(argv = process.argv.slice(2), env = process.env, root = ROO
   invariant(flag === envOptIn,
     `Official packaging requires both --official and ${OFFICIAL_ENV}=1; ordinary packaging requires neither.`);
   if (flag) assertSanitizedOfficialRoot(root);
+  else assertKeysAreNotDropped(root);
   assertSourceBoundary(root);
   return { official: flag };
 }

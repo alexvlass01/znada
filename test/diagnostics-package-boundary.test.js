@@ -173,7 +173,11 @@ ok('diagnostics launcher requires env and CLI opt-in',
     fs.writeFileSync(path.join(fixture, 'gelbooru-key.json'), JSON.stringify({
       userId: '123', apiKey: 'fixture-gelbooru-key'
     }), 'utf8');
-    ok('ordinary packaging needs no release opt-in', !resolveMode([], {}, fixture).official);
+    assert.throws(() => resolveMode([], {}, fixture), /installer:official/);
+    ok('an ordinary build refuses to drop release keys silently', true);
+    fs.mkdirSync(path.join(fixture, 'plans'));
+    ok('ordinary packaging of the private checkout needs no release opt-in', !resolveMode([], {}, fixture).official);
+    fs.rmSync(path.join(fixture, 'plans'), { recursive: true });
     ok('official packaging requires both independent opt-ins',
       resolveMode(['--official'], { [OFFICIAL_ENV]: '1' }, fixture).official);
     assert.throws(() => resolveMode(['--official'], {}, fixture), /requires both/);
@@ -200,6 +204,14 @@ ok('diagnostics launcher requires env and CLI opt-in',
     ok('provider credential filenames are sensitive regardless of Windows casing', true);
     fs.mkdirSync(path.join(fixture, 'renderer'), { recursive: true });
     fs.writeFileSync(path.join(fixture, 'renderer', '.env.local'), 'fixture', 'utf8');
+    fs.rmSync(path.join(fixture, 'wallhaven-key.json'));
+    fs.rmSync(path.join(fixture, 'gelbooru-key.json'));
+    ok('a keyless public source tree still packages', (() => {
+      fs.renameSync(path.join(fixture, 'renderer'), path.join(fixture, 'aside'));
+      const { official } = resolveMode([], {}, fixture);
+      fs.renameSync(path.join(fixture, 'aside'), path.join(fixture, 'renderer'));
+      return !official;
+    })());
     assert.throws(() => resolveMode([], {}, fixture), /renderer\/\.env\.local/);
     ok('nested first-party credentials and environment files fail closed', true);
   }

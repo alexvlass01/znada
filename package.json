@@ -1,6 +1,6 @@
 {
   "name": "znada",
-  "version": "1.9.1",
+  "version": "1.9.2",
   "description": "Znada — автоматическая смена обоев при переключении светлой/тёмной темы Windows. Интерфейс в стиле GNOME Adwaita.",
   "main": "main.js",
   "author": "alexv",

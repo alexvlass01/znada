@@ -1,4 +1,15 @@
 {
+  "1.9.2": {
+    "en": [
+      { "title": "Gelbooru works again", "text": "Gelbooru stopped answering in 1.9.1 because of a mistake in that release. It is back in Online, and so is 18+ content from Wallhaven if you allow it." }
+    ],
+    "ru": [
+      { "title": "Gelbooru снова работает", "text": "В 1.9.1 Gelbooru перестал отвечать из-за ошибки в том выпуске. Он снова есть в «Онлайн», как и 18+ с Wallhaven, если вы его разрешили." }
+    ],
+    "uk": [
+      { "title": "Gelbooru знову працює", "text": "У 1.9.1 Gelbooru перестав відповідати через помилку в тому випуску. Він знову є в «Онлайн», як і 18+ з Wallhaven, якщо ви його дозволили." }
+    ]
+  },
   "1.9.1": {
     "en": [
       { "title": "Identical files in their own window", "text": "Copies found by the library check open in a separate window. Choose which copy to keep, remove the rest in one step and undo if needed. A copy on your desktop is always kept." },
